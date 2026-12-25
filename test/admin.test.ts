@@ -103,3 +103,16 @@ test('admin panel: access, actions, backup and clear', async () => {
   await call('logout', {}); assert.equal((await call('data')).status, 401);
   server.closeAllConnections(); server.close();
 });
+
+test('the invite link asks for every permission /setup needs', async () => {
+  const { inviteUrl } = await import('../src/discord/bot.ts');
+  const { PermissionsBitField, PermissionFlagsBits: P } = await import('discord.js');
+  const url = new URL(inviteUrl('123'));
+  assert.equal(url.origin + url.pathname, 'https://discord.com/oauth2/authorize');
+  assert.equal(url.searchParams.get('client_id'), '123');
+  assert.equal(url.searchParams.get('scope'), 'bot applications.commands');
+  const asked = new PermissionsBitField(BigInt(url.searchParams.get('permissions')!));
+  for (const need of ['ManageChannels', 'ManageRoles', 'ViewChannel', 'SendMessages', 'EmbedLinks', 'AttachFiles', 'ManageMessages', 'ManageThreads', 'CreatePrivateThreads', 'SendMessagesInThreads'] as const)
+    assert.ok(asked.has(P[need]), `invite link is missing ${need}`);
+  assert.ok(!asked.has(P.Administrator), 'should never ask for Administrator');
+});

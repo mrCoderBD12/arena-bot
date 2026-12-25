@@ -1,5 +1,5 @@
 import {
-  AttachmentBuilder, ChannelType, Client, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits as P,
+  AttachmentBuilder, ChannelType, Client, Events, GatewayIntentBits, MessageFlags, OAuth2Scopes, PermissionFlagsBits as P, PermissionsBitField,
   SlashCommandBuilder, type ButtonInteraction, type ChatInputCommandInteraction, type Guild, type GuildMember,
   type Interaction, type ModalSubmitInteraction, type RepliableInteraction, type StringSelectMenuInteraction, type TextChannel,
 } from 'discord.js';
@@ -18,6 +18,12 @@ import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecove
 import * as ui from './ui.ts';
 
 const DAY = 86_400_000;
+
+/** Everything /setup needs: make the channels and the staff role, and post in them. */
+const NEEDED = [P.ManageChannels, P.ManageRoles, P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles,
+  P.ManageMessages, P.ManageThreads, P.CreatePrivateThreads, P.SendMessagesInThreads];
+export const inviteUrl = (clientId: string) =>
+  `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=${new PermissionsBitField(NEEDED).bitfield}&scope=${[OAuth2Scopes.Bot, OAuth2Scopes.ApplicationsCommands].join('+')}`;
 export const commands = [
   new SlashCommandBuilder().setName('setup').setDescription('Create the arena channels').setDefaultMemberPermissions(P.Administrator),
   new SlashCommandBuilder().setName('admin').setDescription('Get a private link to the admin panel').setDefaultMemberPermissions(P.Administrator),
@@ -275,7 +281,18 @@ export async function startBot() {
       console.log(`Discord bot online as ${c.user.tag} in ${guild.name}`);
       daily();
       setInterval(daily, 60_000);
-    } catch (e) { console.error('Could not start in GUILD_ID. Is the bot invited to that server?', (e as Error).message); process.exit(1); }
+    } catch (e) {
+      // The commonest setup mistake, so say exactly what to do rather than only what failed.
+      console.error(`\nCould not open the server in GUILD_ID (${config.guildId}): ${(e as Error).message}`);
+      const servers = [...c.guilds.cache.values()];
+      if (servers.length) {
+        console.error(`\n${c.user.tag} is in ${servers.length === 1 ? 'this server' : 'these servers'}. Put the right ID in GUILD_ID:`);
+        for (const g of servers) console.error(`  ${g.id}  ${g.name}`);
+        console.error('\nIf the server you want is missing, invite the bot to it:');
+      } else console.error(`\n${c.user.tag} is not in any server yet. Invite it, then start again:`);
+      console.error(`  ${inviteUrl(c.user.id)}\n`);
+      process.exit(1);
+    }
   });
   client.on(Events.Error, (e) => console.error('Discord error:', e.message));
   await client.login(config.discordToken);
