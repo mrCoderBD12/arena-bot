@@ -1,1 +1,57 @@
-# arena-bot
+# Arena bot
+
+A Discord bot and website for 1v1 Chess and Ludo with Litecoin balances.
+
+## Try it without Discord
+
+```bash
+npm install
+npm run demo -- ludo
+```
+
+Open the two printed links in two different browsers. Use `chess` instead of `ludo` for chess.
+
+## Set up
+
+1. Create an application at https://discord.com/developers/applications and copy the bot token. No privileged intents are needed.
+2. Invite it with the `bot` and `applications.commands` scopes and these permissions: Manage Channels, Manage Roles, View Channels, Send Messages, Embed Links, Attach Files, Manage Messages, Pin Messages, Manage Threads, Create Private Threads, Send Messages in Threads.
+3. Copy `.env.example` to `.env` and fill in `DISCORD_TOKEN`, `GUILD_ID` and `PUBLIC_URL`.
+4. For deposits, create a native segwit wallet (for example in Electrum-LTC), and put its **public** master key in `LTC_XPUB`. Compare the first deposit address the bot shows with the first receiving address in the wallet before anyone sends money.
+5. Run `npm start`, then `/setup` in your server. Give the Arena Staff role to your reviewers.
+
+In production, put the site behind HTTPS (Caddy or nginx), set `TRUST_PROXY=1`, run one copy only, and back up the database file.
+
+## Money
+
+- The server only knows the public key. It can create deposit addresses but cannot spend.
+- Withdrawals reserve the balance and post a card in `#withdrawals`. Staff send the LTC from the wallet, then press **Mark as paid** with the transaction ID.
+- Users who open Deposit but never pay leave unused addresses. Raise your wallet's gap limit so it still finds later deposits.
+- Every movement is double-entry. The daily report and each start check the whole ledger.
+
+## Admin panel
+
+A server administrator runs `/admin` in Discord to get a one-time link. The panel shows activity, held payouts, withdrawals, recoveries, matches and players. It can pay, refund, cancel, freeze, reset a safekey, download a backup and clear the database. Every action is written to the admin log. Treat downloaded backups as private.
+
+**Clear database** removes players, balances, matches and history. It saves a copy in `backups/` first, and keeps channel settings, frozen players and the admin log. It refuses while matches are open. On mainnet it also refuses while players have a balance or anything is pending. Payments sent later to old deposit addresses are not credited after a clear. To restore, stop the bot, replace the database file with the backup, delete its `-wal` and `-shm` files, and start again.
+
+## Safekey
+
+A player presses **Safekey** in `#wallet` to get a recovery key, shown once and stored only as a hash. If they lose their Discord account, they press **Recover a lost account** from a new one. The balance moves after 24 hours (`RECOVERY_HOURS`). Until then the old account is paused, and it can object, which sends the case to staff. Frozen accounts cannot be recovered. After updating from an older version, run `/setup` again to refresh the wallet buttons.
+
+## Fraud checks
+
+| Signal | Score |
+|---|---|
+| Same browser used by both players | 100 |
+| Same IP address used by both players | 60 |
+| Same pair plays 5+ staked matches in 24 hours | 30 |
+| One of that pair wins 80% or more | 40 |
+| Very even chess move times | 45 |
+| Loss after fewer than 8 actions | 35 |
+| Discord account under 7 days old | 20 |
+
+At 60 or more the payout is held for staff. Change it with `FRAUD_HOLD_SCORE`. There is no chess engine comparison yet.
+
+## Before using real LTC
+
+Staked Ludo is gambling in most countries, and staked chess is in some. Holding players' coins can also need a licence, and Discord bans illegal gambling. Get legal advice for your country and your players' countries first. The 18+ button is a self-declaration, not an age or location check.

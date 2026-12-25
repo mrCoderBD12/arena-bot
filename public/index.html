@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Arena</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><span class="brand">Arena</span><span id="meta"></span></header>
+
+<main id="login" hidden>
+  <h1>Enter your match key</h1>
+  <p>Get it from your private match thread in Discord. Each key works once.</p>
+  <form id="keyform">
+    <label for="key">Match key</label>
+    <input id="key" name="key" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="20" required>
+    <button class="primary">Join match</button>
+    <p id="loginerror" class="error" role="alert"></p>
+  </form>
+</main>
+
+<main id="match" hidden>
+  <section id="table">
+    <div class="player" id="foe"></div>
+    <div id="board"></div>
+    <div class="player" id="me"></div>
+  </section>
+  <aside>
+    <div id="status" role="status" aria-live="polite"></div>
+    <div id="controls"></div>
+    <ol id="log" aria-label="Moves"></ol>
+    <details id="fair"><summary>Fairness check</summary><div id="fairbody"></div></details>
+  </aside>
+</main>
+
+<div id="toast" role="alert"></div>
+<dialog id="dialog"><p id="dialogtext"></p><div id="dialogbuttons"></div></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

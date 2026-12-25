@@ -1,0 +1,22 @@
+header button { min-height: 36px; } #net { margin-left: auto; color: var(--brass); font-size: .9rem; }
+#panel { max-width: 1180px; margin: 0 auto; padding: 16px 20px 48px; }
+nav { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--felt-line); }
+nav button { border: 0; border-radius: 0; border-bottom: 3px solid transparent; padding: 0 14px; color: var(--soft); white-space: nowrap; }
+nav button[aria-current] { color: var(--ink); border-color: var(--brass); }
+nav b { background: var(--brass); color: var(--dark); border-radius: 10px; padding: 1px 7px; margin-left: 6px; font-size: .8rem; }
+#tools { display: flex; gap: 10px; margin: 16px 0; }
+#tools input, #tools select { font: inherit; text-transform: none; min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--felt-line); background: var(--felt-deep); color: var(--ink); width: auto; }
+#tools input { flex: 1; max-width: 380px; min-width: 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1px; background: var(--felt-line); border: 1px solid var(--felt-line); border-radius: 8px; overflow: hidden; margin: 0; }
+.stats div { background: var(--felt-deep); padding: 14px 16px; } .stats dt { color: var(--soft); font-size: .875rem; } .stats dd { margin: 2px 0 0; font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-size: .925rem; }
+th { text-align: left; color: var(--soft); font-weight: 600; } th, td { padding: 10px 14px 10px 0; border-bottom: 1px solid var(--felt-line); vertical-align: top; }
+td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; min-width: 80px; } td small { display: block; color: var(--soft); }
+td .acts { display: flex; flex-wrap: wrap; gap: 6px; } td button { min-height: 36px; padding: 0 12px; font-size: .875rem; }
+button.danger { border-color: #e98a7d; color: #ffb4a8; } dialog button.danger { background: #a93226; color: #fff; border-color: #a93226; } dialog button.danger:hover:not(:disabled) { background: #8f281e; }
+h2 { font-size: 1.15rem; margin: 28px 0 8px; } .note { color: var(--soft); max-width: 65ch; } .good { color: #a6e3b8; } .bad { color: #ffb4a8; font-weight: 600; }
+dialog { max-width: 520px; width: calc(100vw - 32px); } dialog form { display: block; margin: 0; } dialog input { background: #fff; color: var(--dark); font-size: 1rem; text-transform: none; margin-bottom: 18px; }
+pre { max-height: 50vh; overflow: auto; font-size: .85rem; white-space: pre-wrap; margin: 0 0 18px; }
+.stats { grid-template-columns: repeat(5, 1fr); } #view a { color: var(--brass); }
+td button { white-space: nowrap; overflow-wrap: normal; } td .acts { min-width: max-content; }
+@media (max-width: 900px) { .stats { grid-template-columns: repeat(2, 1fr); } td .acts { min-width: 130px; } }
