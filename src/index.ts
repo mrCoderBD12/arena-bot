@@ -1,11 +1,15 @@
-import { config } from './config.ts';
-import { audit } from './ledger.ts';
-import { parseXpub } from './ltc/address.ts';
-import { startWatcher } from './ltc/watcher.ts';
-import { resumeClocks, tick } from './matches.ts';
-import { startWeb } from './web/server.ts';
-import { processRecoveries } from './recovery.ts';
-import { startBot } from './discord/bot.ts';
+import { requireNode } from './node-check.ts';
+
+requireNode();
+// Loaded after the check, so an old Node gives the message above instead of crashing.
+const { config } = await import('./config.ts');
+const { audit } = await import('./ledger.ts');
+const { parseXpub } = await import('./ltc/address.ts');
+const { startWatcher } = await import('./ltc/watcher.ts');
+const { processRecoveries } = await import('./recovery.ts');
+const { resumeClocks, tick } = await import('./matches.ts');
+const { startWeb } = await import('./web/server.ts');
+const { startBot } = await import('./discord/bot.ts');
 
 if (!config.discordToken || !config.guildId) {
   console.error('Set DISCORD_TOKEN and GUILD_ID in .env. To try the games without Discord, run: npm run demo');

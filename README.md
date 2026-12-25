@@ -2,6 +2,14 @@
 
 A Discord bot and website for 1v1 Chess and Ludo with Litecoin balances.
 
+## Requirements
+
+Node 22 or newer. On Debian or Ubuntu:
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt install -y nodejs
+```
+
 ## Try it without Discord
 
 ```bash
@@ -13,11 +21,12 @@ Open the two printed links in two different browsers. Use `chess` instead of `lu
 
 ## Set up
 
-1. Create an application at https://discord.com/developers/applications and copy the bot token. No privileged intents are needed.
-2. Invite it with the `bot` and `applications.commands` scopes and these permissions: Manage Channels, Manage Roles, View Channels, Send Messages, Embed Links, Attach Files, Manage Messages, Pin Messages, Manage Threads, Create Private Threads, Send Messages in Threads.
-3. Copy `.env.example` to `.env` and fill in `DISCORD_TOKEN`, `GUILD_ID` and `PUBLIC_URL`.
-4. For deposits, create a native segwit wallet (for example in Electrum-LTC), and put its **public** master key in `LTC_XPUB`. Compare the first deposit address the bot shows with the first receiving address in the wallet before anyone sends money.
-5. Run `npm start`, then `/setup` in your server. Give the Arena Staff role to your reviewers.
+1. Install Node 22 or newer (see Requirements above). An older Node makes `better-sqlite3` abort with no message.
+2. Create an application at https://discord.com/developers/applications and copy the bot token. No privileged intents are needed.
+3. Invite it with the `bot` and `applications.commands` scopes and these permissions: Manage Channels, Manage Roles, View Channels, Send Messages, Embed Links, Attach Files, Manage Messages, Pin Messages, Manage Threads, Create Private Threads, Send Messages in Threads.
+4. Copy `.env.example` to `.env` and fill in `DISCORD_TOKEN`, `GUILD_ID` and `PUBLIC_URL`.
+5. For deposits, create a native segwit wallet (for example in Electrum-LTC), and put its **public** master key in `LTC_XPUB`. Compare the first deposit address the bot shows with the first receiving address in the wallet before anyone sends money.
+6. Run `npm start`, then `/setup` in your server. Give the Arena Staff role to your reviewers.
 
 In production, put the site behind HTTPS (Caddy or nginx), set `TRUST_PROXY=1`, run one copy only, and back up the database file.
 

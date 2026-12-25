@@ -1,4 +1,7 @@
 /** Plays without Discord or LTC: npm run demo -- chess|ludo */
+import { requireNode } from './node-check.ts';
+
+requireNode();
 process.env.DB_PATH = ':memory:';
 process.env.LTC_NETWORK = 'testnet';
 process.env.PUBLIC_URL = `http://localhost:${process.env.PORT || 3000}`;
