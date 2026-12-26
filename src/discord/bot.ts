@@ -220,14 +220,16 @@ export async function startBot() {
   }
 
   const called = new Map<number, number>();
-  /** Posts a deposit in the staff channel, or updates the card that is already there. */
+  /** Keeps one card per deposit in the staff channel. When staff must act, a new one replaces it, because edits do not notify anyone. */
   async function staffCard(v: Invoice, ping = false) {
     const c = await channel('withdrawals');
     if (!c) return;
     const card = ui.reviewCard(v), role = getSetting('staffRole');
     const old = getInvoice(v.id)!.staff_message;
-    if (old && await c.messages.edit(old, card).then(() => true, () => false) && !ping) return;
-    if (!ping && v.status !== 'review') return;
+    const act = ping || v.status === 'review';
+    if (old && !act) return void await c.messages.edit(old, card).catch(() => {});
+    if (!act && v.status !== 'open' && v.status !== 'checking') return;
+    if (old) await c.messages.delete(old).catch(() => {});
     const msg = await c.send(ping ? { ...card, content: `<@&${role}> <@${v.user_id}> asked for help`, allowedMentions: { roles: [role!] } } : card);
     db.prepare('UPDATE invoices SET staff_message = ? WHERE id = ?').run(msg.id, v.id);
   }
@@ -296,6 +298,7 @@ export async function startBot() {
         const msg = await room.send({ content: `<@${i.user.id}>`, ...ui.invoiceCard(v), files: [new AttachmentBuilder(png, { name: 'pay.png' })] });
         setInvoiceChannel(v.id, room.id, msg.id);
         await msg.pin().catch(() => {});
+        await staffCard(getInvoice(v.id)!).catch((e) => console.error('Staff card:', e.message));
         return i.editReply(`Your payment details are here: <#${room.id}>`);
       } catch (e) { cancelInvoice(v.id, i.user.id); throw e; }
     }
@@ -397,6 +400,21 @@ export async function startBot() {
     const text = w.status === 'paid' ? `Your withdrawal of ${formatUsd(w.amount)} was sent: ${formatLtc(w.ltc)}.${w.txid ? ` Transaction: ${w.txid}` : ''}` : `Your withdrawal of ${formatUsd(w.amount)} was rejected and returned to your balance.`;
     if (!await updateRoom(w.channel, w.message, ui.withdrawalStatus(w), `<@${w.user_id}> ${text}`)) await dm(w.user_id, text);
   }));
+  /** Brings payments opened by an earlier version up to date: current buttons for the player, a card for staff. */
+  const refreshOpen = safely(async () => {
+    const edit = async (room: string | null, message: string | null, components: object[]) => {
+      const c = room && message ? (await client.channels.fetch(room).catch(() => null)) as TextChannel | null : null;
+      await c?.messages.edit(message!, { components } as object).catch(() => {});
+    };
+    for (const v of db.prepare(`SELECT * FROM invoices WHERE channel IS NOT NULL AND staff_message IS NULL AND status IN ('open','checking','review')`).all() as Invoice[]) {
+      await edit(v.channel, v.message, ui.invoiceCard(v).components);
+      await staffCard(v);
+    }
+    for (const { id } of db.prepare(`SELECT id FROM withdrawals WHERE channel IS NOT NULL AND status = 'requested'`).all() as { id: number }[]) {
+      const w = getWithdrawal(id)!;
+      await edit(w.channel, w.message, ui.withdrawalStatus(w).components);
+    }
+  });
   /** Finished payment channels are removed after a day. The record stays in the database. */
   const sweep = safely(async () => {
     const old = Date.now() - DAY;
@@ -446,6 +464,7 @@ export async function startBot() {
       console.log(`Discord bot online as ${c.user.tag} in ${guild.name}`);
       daily();
       setInterval(daily, 60_000);
+      refreshOpen();
       sweep();
       setInterval(sweep, 10 * 60_000);
       refreshBoard();

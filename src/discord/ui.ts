@@ -135,7 +135,7 @@ export function fraudCard(m: Match) {
   };
 }
 
-/** Only staff can use these, wherever they are shown. */
+/** Shown only in the staff channel. The bot also checks who presses them. */
 const decide = (kind: 'inv' | 'wd', id: number) => row(btn(`${kind}:approve:${id}`, '✅', 'Approve', ButtonStyle.Success), btn(`${kind}:reject:${id}`, '⛔', 'Reject', ButtonStyle.Danger));
 
 export const withdrawalCard = (w: Withdrawal, notes: string[]) => ({
@@ -205,19 +205,19 @@ export function invoiceCard(v: Invoice) {
           { name: '3️⃣  Press "I paid"', value: 'Then paste the transaction ID from your wallet.' },
           { name: 'Pay before', value: when(v.expires_at), inline: true }, { name: 'Rate', value: `1 LTC = ${formatUsd(Math.round(v.price / 10_000) * 10_000)}`, inline: true })
         .setImage('attachment://pay.png')],
-      components: [row(submit, btn(`inv:amount:${v.id}`, '🔢', 'Copy amount'), btn(`inv:address:${v.id}`, '📋', 'Copy address'), btn(`inv:cancel:${v.id}`, '✖️', 'Cancel'), btn(`inv:help:${v.id}`, '🛟', 'Call staff')), decide('inv', v.id)],
+      components: [row(submit, btn(`inv:amount:${v.id}`, '🔢', 'Copy amount'), btn(`inv:address:${v.id}`, '📋', 'Copy address'), btn(`inv:cancel:${v.id}`, '✖️', 'Cancel'), btn(`inv:help:${v.id}`, '🛟', 'Call staff'))],
     };
-    case 'checking': return { embeds: [embed(AMBER, `⏳  Deposit ${title}`, `Payment found. ${formatUsd(v.credit!)} is added by itself after ${config.confirmations} confirmations, usually within ${Math.ceil(config.confirmations * 2.5 / 5) * 5 + 5} minutes. You can leave this channel.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!))), decide('inv', v.id)] };
-    case 'review': return { embeds: [embed(AMBER, `🛡️  Deposit ${title}`, `${v.reason === 'late' ? 'This payment came after the invoice ended.' : `You sent ${formatLtc(v.received!)}, but this invoice asked for ${formatLtc(v.ltc)}.`} Staff will check it. Please post a screenshot from your wallet that shows the payment.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!))), decide('inv', v.id)] };
+    case 'checking': return { embeds: [embed(AMBER, `⏳  Deposit ${title}`, `Payment found. ${formatUsd(v.credit!)} is added by itself after ${config.confirmations} confirmations, usually within ${Math.ceil(config.confirmations * 2.5 / 5) * 5 + 5} minutes. You can leave this channel.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
+    case 'review': return { embeds: [embed(AMBER, `🛡️  Deposit ${title}`, `${v.reason === 'late' ? 'This payment came after the invoice ended.' : `You sent ${formatLtc(v.received!)}, but this invoice asked for ${formatLtc(v.ltc)}.`} Staff will check it. Please post a screenshot from your wallet that shows the payment.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
     case 'paid': return { embeds: [embed(GREEN, `✅  Deposit ${title}`, `**${formatUsd(v.credit!)} was added to your balance.**${v.reason === 'manual' ? '\nApproved by staff.' : ''}`).addFields(v.txid ? [paid] : [])], components: [row(...(v.txid ? [link('View payment', txUrl(v.txid))] : []), btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
     case 'rejected': return { embeds: [embed(RED, `✖️  Deposit ${title}`, v.reason === 'gone' ? 'This payment disappeared from the network before it was confirmed, so nothing was added.' : 'Staff did not accept this payment.')], components: [closeRow('inv', v.id)] };
-    case 'expired': return { embeds: [embed(SLATE, `⌛  Deposit ${title}`, '**Time is up. Do not pay this invoice now.** Close it and make a new deposit.\nIf you already paid, press "I paid".')], components: [row(submit, btn(`inv:help:${v.id}`, '🛟', 'Call staff'), btn(`inv:close:${v.id}`, '🗑️', 'Close channel')), decide('inv', v.id)] };
+    case 'expired': return { embeds: [embed(SLATE, `⌛  Deposit ${title}`, '**Time is up. Do not pay this invoice now.** Close it and make a new deposit.\nIf you already paid, press "I paid".')], components: [row(submit, btn(`inv:help:${v.id}`, '🛟', 'Call staff'), btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
     case 'cancelled': return { embeds: [embed(SLATE, `✖️  Deposit ${title}`, 'Cancelled.')], components: [closeRow('inv', v.id)] };
   }
 }
 
 const STATE = { open: 'Waiting for payment', checking: 'Confirming on the blockchain', review: 'Needs a decision', paid: 'Approved', rejected: 'Rejected', expired: 'Time is up', cancelled: 'Cancelled' };
-/** For staff: every deposit that was submitted or where the player asked for help. */
+/** For staff: one card per deposit, updated as it goes on. */
 export function reviewCard(v: Invoice) {
   const others = v.txid ? rivals(v) : [], done = ['paid', 'rejected', 'cancelled'].includes(v.status);
   return {
@@ -239,7 +239,7 @@ export function reviewCard(v: Invoice) {
 export function withdrawalStatus(w: Withdrawal) {
   const to = { name: 'To', value: `\`\`\`\n${w.address}\n\`\`\`` };
   const title = `#${w.id}, ${formatUsd(w.amount)}`;
-  if (w.status === 'requested') return { embeds: [embed(AMBER, `📤  Withdrawal ${title}`, `Staff will send **${formatLtc(w.ltc)}**. This channel updates when it is paid.\nCheck the address now. If it is wrong, write here before staff pay.`).addFields(to)], components: [decide('wd', w.id)] };
+  if (w.status === 'requested') return { embeds: [embed(AMBER, `📤  Withdrawal ${title}`, `Staff will send **${formatLtc(w.ltc)}**. This channel updates when it is paid.\nCheck the address now. If it is wrong, write here before staff pay.`).addFields(to)], components: [] };
   if (w.status === 'paid') return { embeds: [embed(GREEN, `✅  Withdrawal ${title}`, `**${formatLtc(w.ltc)} was sent.**`).addFields(to, ...(w.txid ? [{ name: 'Payment', value: `\`${w.txid}\`` }] : []))], components: [row(...(w.txid ? [link('View payment', txUrl(w.txid))] : []), btn(`wdr:close:${w.id}`, '🗑️', 'Close channel'))] };
   return { embeds: [embed(RED, `✖️  Withdrawal ${title}`, `Staff rejected this. ${formatUsd(w.amount)} is back in your balance.`)], components: [closeRow('wdr', w.id)] };
 }

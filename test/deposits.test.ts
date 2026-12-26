@@ -150,7 +150,8 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   const make = (o: any) => {
     const room: any = { ...o, id: `c${++n}`, parentId: o.parent, sent: [] as any[], edits: [] as any[], delete: async () => rooms.delete(room.id) };
     room.send = async (m: any) => { m.embeds?.forEach((e: any) => e.toJSON()); m.components?.forEach((c: any) => c.toJSON()); room.sent.push(m); return { id: `m${++n}`, pin: async () => {}, edit: async (x: any) => room.edits.push(x) }; };
-    room.messages = { edit: async (_id: string, m: any) => { m.embeds.forEach((e: any) => e.toJSON()); m.components.forEach((c: any) => c.toJSON()); room.edits.push(m); } };
+    room.gone = [] as string[];
+    room.messages = { delete: async (id: string) => { room.gone.push(id); }, edit: async (_id: string, m: any) => { m.embeds.forEach((e: any) => e.toJSON()); m.components.forEach((c: any) => c.toJSON()); room.edits.push(m); } };
     rooms.set(room.id, room); return room;
   };
   client.channels = { fetch: async (id: string) => rooms.get(id) ?? null };
@@ -173,6 +174,8 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   const v = db.prepare('SELECT * FROM invoices WHERE user_id = ?').get(u) as any, room = rooms.get(v.channel);
   assert.match(opened.replies[0], new RegExp(`<#${v.channel}>`));
   assert.equal(rooms.get(room.parentId).name, '📥 Deposits');
+  assert.ok(!/approve|reject/.test(JSON.stringify(room.sent[0].components)), 'the player does not see staff buttons');
+  assert.match(JSON.stringify(desk.sent.at(-1).components), new RegExp(`inv:approve:${v.id}.*inv:reject:${v.id}`));
   const rule = (id: string) => room.permissionOverwrites.find((o: any) => o.id === id);
   assert.ok(rule('g').deny.includes(P.ViewChannel) && rule(u).allow.includes(P.ViewChannel) && rule('staff').allow.includes(P.ViewChannel)); assert.equal(room.permissionOverwrites.length, 4);
   assert.ok(JSON.stringify(room.sent[0].embeds[0].toJSON()).includes(US));
@@ -187,10 +190,11 @@ test('Discord: deposit and withdraw open private channels and follow the payment
 
   await press(u, 'modal', 'withdraw', { amount: '5', address: wallet(7) });
   const w = db.prepare('SELECT * FROM withdrawals WHERE user_id = ?').get(u) as any, out = rooms.get(w.channel);
+  assert.ok(!/approve|reject/.test(JSON.stringify(out.sent[0].components)));
   assert.equal(rooms.get(out.parentId).name, '📤 Withdrawals'); assert.equal(w.ltc, 6_250_000);
   assert.match(desk.sent.at(-1).embeds[0].data.description, /\$5\.00.*0\.06250000 LTC/s);
   assert.match((await press(u, 'button', `wd:approve:${w.id}`)).replies[0], /Only staff/);
-  assert.equal((await press('boss', 'button', `wd:approve:${w.id}`, {}, out.id, true)).modal.custom_id, `wdok:${w.id}`);
+  assert.equal((await press('boss', 'button', `wd:approve:${w.id}`, {}, desk.id, true)).modal.custom_id, `wdok:${w.id}`);
   await press('boss', 'modal', `wdok:${w.id}`, { txid: '' }, '', true);
   assert.match(desk.edits.at(-1).content, /Approved by/);
   assert.match(out.sent.at(-1), /was sent/); assert.equal(L.balance(u), 5_000_000);
@@ -202,6 +206,7 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   assert.match(desk.sent.at(-1).embeds[0].data.title, /Needs a decision/);
   for (const b of ['approve', 'reject']) assert.match((await press(u, 'button', `inv:${b}:${x.id}`)).replies[0], /Only staff/);
   assert.match((await press(u, 'modal', `invok:${x.id}`, { amount: '999', txid: '' })).replies[0], /Only staff/);
+  assert.equal(desk.gone.length, 1, 'the quiet card is replaced by one that notifies');
   const m = (await press('boss', 'button', `inv:approve:${x.id}`, {}, '', true)).modal; assert.equal(m.components[0].components[0].value, '2.00');
   await press('boss', 'modal', `invok:${x.id}`, { amount: '2', txid: '' }, '', true); assert.equal(L.balance(u), 7_000_000);
   assert.match(desk.edits.at(-1).embeds[0].data.title, /Approved/);
