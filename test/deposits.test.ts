@@ -31,7 +31,7 @@ globalThis.fetch = (async (url: string) => {
   return tx ? reply(tx) : new Response('Transaction not found', { status: 404 });
 }) as typeof fetch;
 const pay = (outs: [string, number][], conf = 0, at = Date.now()) => {
-  const txid = (++n).toString(16).padStart(64, 'a');
+  const txid = (++n).toString(16).padStart(64, '0');
   chain.set(txid, { txid, vin: [{}], vout: outs.map(([a, value]) => ({ scriptpubkey: addressScript(a, 'testnet'), value })), status: conf ? { confirmed: true, block_height: tip - conf + 1, block_time: Math.floor(at / 1000) } : { confirmed: false } });
   return txid;
 };
@@ -168,7 +168,8 @@ test('a deposit still confirming follows a recovered account', async () => {
 
 test('limits, and a price is only trusted when sources agree', () => {
   const u = player(); invoice(u); assert.throws(() => invoice(u), /one deposit at a time/);
-  assert.throws(() => invoice(player(), 500_000), /minimum/);
+  assert.throws(() => invoice(player(), 490_000), /minimum deposit is \$0\.50/); invoice(player(), 500_000);
+  assert.throws(() => W.requestWithdrawal(player(), wallet(7), 1_990_000, PRICE), /minimum withdrawal is \$2\.00/);
   assert.throws(() => W.requestWithdrawal(u, US, 5_000_000, PRICE), /deposit address/);
   assert.equal(agree([80, 81], 2), 80); assert.equal(agree([80, 90], 2), null); assert.equal(agree([80], 2), null);
   assert.equal(agree([80, 9000, 81], 2), 81); assert.equal(agree([NaN, 0, 80], 1), 80);

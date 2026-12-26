@@ -30,8 +30,8 @@ export const config = {
   confirmations: num('LTC_CONFIRMATIONS', 6, 1, 100),
   /** How long the LTC amount of a deposit stays valid. */
   invoiceMinutes: num('INVOICE_MINUTES', 60, 10, 1440),
-  minDeposit: parseUsd(env('MIN_DEPOSIT_USD', '1')),
-  minWithdraw: parseUsd(env('MIN_WITHDRAW_USD', '5')),
+  minDeposit: parseUsd(env('MIN_DEPOSIT_USD', '0.5')),
+  minWithdraw: parseUsd(env('MIN_WITHDRAW_USD', '2')),
 
   /** Stake tiers in dollars. 0 is a free practice match. */
   stakes: env('STAKES_USD', '0,1,5,10,25').split(',').map((s) => (s.trim() === '0' ? 0 : parseUsd(s.trim()))),
