@@ -197,6 +197,7 @@ const closeRow = (kind: 'inv' | 'wdr', id: number) => row(btn(`${kind}:close:${i
 const link = (label: string, url: string) => new ButtonBuilder().setStyle(ButtonStyle.Link).setEmoji('🔎').setLabel(label).setURL(url);
 const TEST = () => (config.network === 'testnet' ? '\n🧪 **Test mode:** send testnet LTC only.' : '');
 
+const less = (v: Invoice) => (v.reason === 'partial' ? ` You sent ${formatLtc(v.received!)} instead of ${formatLtc(v.ltc)}, so only the value you paid counts.` : '');
 export function invoiceCard(v: Invoice) {
   const paid = { name: 'Payment', value: `\`${v.txid}\`` };
   const title = `#${v.id}, ${formatUsd(v.usd)}`;
@@ -205,16 +206,16 @@ export function invoiceCard(v: Invoice) {
     case 'open': return {
       embeds: [embed(AMBER, `📥  Deposit ${title}`, `Send **exactly** this amount. The last digits show us that the payment is yours.${TEST()}`)
         .addFields(
-          { name: '1️⃣  Amount', value: `\`\`\`\n${ltcAmount(v.ltc)}\n\`\`\`LTC. If your wallet or exchange takes a fee, add it on top.` },
+          { name: '1️⃣  Amount', value: `\`\`\`\n${ltcAmount(v.ltc)}\n\`\`\`LTC, in one payment. If your wallet or exchange takes a fee, add it on top. If less arrives, only that value is added. Under ${formatUsd(config.minDeposit)}, nothing is added.` },
           { name: '2️⃣  Litecoin address', value: `\`\`\`\n${v.address}\n\`\`\`` },
           { name: '3️⃣  Wait here', value: 'Your payment is found by itself, usually within a minute. If not, press **Not detected?** and paste the transaction ID.' },
           { name: 'Pay before', value: when(v.expires_at), inline: true }, { name: 'Rate', value: `1 LTC = ${formatUsd(Math.round(v.price / 10_000) * 10_000)}`, inline: true })
         .setImage('attachment://pay.png')],
       components: [row(btn(`inv:amount:${v.id}`, '🔢', 'Copy amount', ButtonStyle.Primary), btn(`inv:address:${v.id}`, '📋', 'Copy address', ButtonStyle.Primary), submit, btn(`inv:cancel:${v.id}`, '✖️', 'Cancel'), btn(`inv:help:${v.id}`, '🛟', 'Call staff'))],
     };
-    case 'checking': return { embeds: [embed(AMBER, `⏳  Deposit ${title}`, `Payment found. ${formatUsd(v.credit!)} is added by itself after ${config.confirmations} confirmations, usually within ${Math.ceil(config.confirmations * 2.5 / 5) * 5 + 5} minutes. You can leave this channel.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
+    case 'checking': return { embeds: [embed(AMBER, `⏳  Deposit ${title}`, `Payment found.${less(v)} ${formatUsd(v.credit!)} is added by itself after ${config.confirmations} confirmations, usually within ${Math.ceil(config.confirmations * 2.5 / 5) * 5 + 5} minutes. You can leave this channel.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
     case 'review': return { embeds: [embed(AMBER, `🛡️  Deposit ${title}`, `${v.reason !== 'amount' ? 'This payment came after the invoice ended.' : `You sent ${formatLtc(v.received!)}, but this invoice asked for ${formatLtc(v.ltc)}.`} Staff will check it. Please post a screenshot from your wallet that shows the payment.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
-    case 'paid': return { embeds: [embed(GREEN, `✅  Deposit ${title}`, `**${formatUsd(v.credit!)} was added to your balance.**${v.reason === 'manual' ? '\nApproved by staff.' : ''}`).addFields(v.txid ? [paid] : [])], components: [row(...(v.txid ? [link('View payment', txUrl(v.txid))] : []), btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
+    case 'paid': return { embeds: [embed(GREEN, `✅  Deposit ${title}`, `**${formatUsd(v.credit!)} was added to your balance.**${less(v) && `\n${less(v).trim()}`}${v.reason === 'manual' ? '\nApproved by staff.' : ''}`).addFields(v.txid ? [paid] : [])], components: [row(...(v.txid ? [link('View payment', txUrl(v.txid))] : []), btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
     case 'rejected': return { embeds: [embed(RED, `✖️  Deposit ${title}`, v.reason === 'gone' ? 'This payment disappeared from the network before it was confirmed, so nothing was added.' : 'Staff did not accept this payment.')], components: [closeRow('inv', v.id)] };
     case 'expired': return { embeds: [embed(SLATE, `⌛  Deposit ${title}`, '**Time is up. Do not pay this invoice now.** Close it and make a new deposit.\nIf you already paid, wait a moment. Late payments are found too, and staff check them.')], components: [row(submit, btn(`inv:help:${v.id}`, '🛟', 'Call staff'), btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
     case 'cancelled': return { embeds: [embed(SLATE, `✖️  Deposit ${title}`, 'Cancelled.')], components: [closeRow('inv', v.id)] };
@@ -229,6 +230,7 @@ export function reviewCard(v: Invoice) {
     embeds: [embed(v.status === 'paid' ? GREEN : done ? SLATE : others.length ? RED : AMBER, `📥  Deposit #${v.id}: ${STATE[v.status]}`, [
       `<@${v.user_id}>${v.channel ? ` in <#${v.channel}>` : ''}`,
       ...(v.by_staff ? [`Decided by <@${v.by_staff}>`] : []),
+      ...(v.reason === 'partial' ? ['Paid less than asked. Only the paid value counts.'] : []),
       ...(v.status !== 'review' ? [] : [v.reason === 'cancelled' ? '**Paid after the player cancelled.** The value uses the price when it was found.' : v.reason === 'late' ? '**Paid too late.** The value uses the price when it was found.' : '**Wrong amount.** Anyone can copy a payment from the blockchain, so ask for proof from the wallet first.']),
       ...(!done && !v.txid ? ['No transaction ID yet. Check your wallet before you approve.'] : []),
       ...(others.length ? [`⚠️ Also claimed by ${others.map((o) => `<@${o}>`).join(', ')}`] : []),

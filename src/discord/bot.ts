@@ -9,7 +9,7 @@ import { config } from '../config.ts';
 import { db, getSetting, setSetting } from '../db.ts';
 import { balance, currentOwner, ensureUser, getUser, history, isLocked, UserError } from '../ledger.ts';
 import { approveInvoice, cancelInvoice, createInvoice, getInvoice, rejectInvoice, setInvoiceChannel, submitPayment, type Invoice } from '../invoices.ts';
-import { getTip } from '../ltc/explorer.ts';
+import { getPending, getTip } from '../ltc/explorer.ts';
 import { getPrice } from '../ltc/price.ts';
 import { enqueue, getMatch, issueKey, leaveQueue, openMatchOf, queueCounts, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
 import { formatLtc, formatUsd, ltcAmount, parseUsd } from '../money.ts';
@@ -362,8 +362,8 @@ export async function startBot() {
     if (i.customId === 'deposit') {
       const amount = dollars(i);
       await i.deferReply({ flags: MessageFlags.Ephemeral });
-      const [price, tip] = await Promise.all([getPrice(), getTip().catch(() => null)]);
-      const v = createInvoice(i.user.id, amount, price, tip);
+      const [price, tip, pending] = await Promise.all([getPrice(), getTip().catch(() => null), config.ltcAddress ? getPending(config.ltcAddress).catch(() => null) : null]);
+      const v = createInvoice(i.user.id, amount, price, tip, pending);
       try {
         await closeFinished('invoices', i.user.id);
         const room = await openRoom(i.guild!, 'deposits', `📥・deposit-${v.id}`, i.user.id);

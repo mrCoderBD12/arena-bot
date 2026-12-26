@@ -7,7 +7,7 @@ const GENESIS = {
 
 export interface Tx {
   txid: string;
-  vin: { is_coinbase?: boolean }[];
+  vin: { is_coinbase?: boolean; prevout?: { scriptpubkey: string } | null }[];
   vout: { scriptpubkey: string; value: number }[];
   status: { confirmed: boolean; block_height?: number; block_time?: number };
 }
@@ -40,6 +40,11 @@ export async function getTip(): Promise<number> {
   const tip = Number(await api('/blocks/tip/height'));
   if (!Number.isInteger(tip) || tip <= 0) throw new Error('explorer returned a bad block height');
   return tip;
+}
+/** Transaction IDs on their way to an address, not in a block yet. */
+export async function getPending(address: string): Promise<string[]> {
+  await checkNetwork();
+  return (JSON.parse((await api(`/address/${address}/txs/mempool`)) ?? '[]') as Tx[]).map((t) => t.txid);
 }
 /** Payments to an address, newest first, going back until enough() says the rest is too old. */
 export async function getAddressTxs(address: string, enough: (tx: Tx) => boolean): Promise<Tx[]> {

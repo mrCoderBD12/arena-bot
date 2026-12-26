@@ -31,6 +31,8 @@ export const config = {
   /** How long the LTC amount of a deposit stays valid. */
   invoiceMinutes: num('INVOICE_MINUTES', 60, 10, 1440),
   minDeposit: parseUsd(env('MIN_DEPOSIT_USD', '0.5')),
+  /** A payment smaller than asked is credited without staff only up to this value. */
+  autoPartial: parseUsd(env('AUTO_PARTIAL_USD', '50')),
   minWithdraw: parseUsd(env('MIN_WITHDRAW_USD', '2')),
 
   /** Stake tiers in dollars. 0 is a free practice match. */

@@ -144,7 +144,7 @@ const views = {
     flush(table(['Player', ['Amount', 'right'], 'Payment', 'Status', ''], d.invoices.map((v) => [
       two(v.name, `#${v.id}, ${when(v.created_at)}`), el('strong', 'num', two(usd(v.credit ?? v.usd), ltc(v.received ?? v.ltc))),
       v.txid ? el('span', 'mono addr', v.txid) : el('span', 'soft', 'Not submitted'),
-      v.status === 'review' ? two(status(v.status), v.reason === 'late' ? 'Paid too late' : `Wrong amount, asked ${ltc(v.ltc)}`) : status(v.status),
+      v.status === 'review' ? two(status(v.status), v.reason === 'late' ? 'Paid too late' : `Wrong amount, asked ${ltc(v.ltc)}`) : v.reason === 'partial' ? two(status(v.status), `Paid less, asked ${ltc(v.ltc)}`) : status(v.status),
       ['open', 'checking', 'review', 'expired'].includes(v.status) ? acts(act('Approve', 'approve-deposit', v.id, {
         text: `Add money to ${v.name} now?\nCheck your own wallet first. Anyone can copy a transaction ID from the blockchain.`,
         fields: [{ label: 'Dollars to add', value: ((v.credit ?? v.usd) / 1e6).toFixed(2) }, { label: 'Transaction ID (optional)', value: v.txid ?? '', maxLength: 64, required: false }] }, 'primary'),
