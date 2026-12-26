@@ -1,6 +1,6 @@
 # Arena bot
 
-A Discord bot and website for 1v1 Chess and Ludo with Litecoin balances.
+A Discord bot and website for 1v1 Chess and Ludo and staff-run PUBG tournaments, with one Litecoin wallet for all of them.
 
 ## Requirements
 
@@ -42,6 +42,18 @@ In production, put the site behind HTTPS (Caddy or nginx), set `TRUST_PROXY=1`, 
 - Settings: `STAKES_USD`, `MIN_DEPOSIT_USD`, `MIN_WITHDRAW_USD`, `INVOICE_MINUTES`. The older `STAKES`, `MIN_DEPOSIT`, `MIN_WITHDRAW` and `LTC_XPUB` are no longer used.
 - Every movement is double-entry. The daily report and each start check the whole ledger.
 
+## PUBG tournaments
+
+PUBG runs outside this website, so staff host the room and enter the result.
+
+1. Staff run `/tournament` with a title, mode, map, start (such as `2h`), entry fee and prizes. It appears in `#tournaments`, and a control card in `#pubg-staff`.
+2. Players press **Join**. The fee is held until the end, and they can leave until joining closes 15 minutes before the start.
+3. Create a custom room in PUBG and press **Send room**. Only players who joined can see the ID and password.
+4. After the match, players send screenshots with `/result`. They can be faked, so rely on what your own host saw.
+5. Press **Enter results** and write one line per player or team, best first: slot number, then kills. Check the card, then **Approve and pay**. This cannot be undone.
+
+Everyone is refunded if you cancel, if too few join, or if no room is sent within an hour of the start. In duo and squad, one player pays for the team and receives its prize. Prizes are what you promised, not a share of the fees, so you pay the difference if the fees do not cover them. Check PUBG's rules for paid tournaments and your local law.
+
 ## Run it all the time, and update it
 
 ```bash
@@ -50,7 +62,7 @@ bash update.sh
 
 This backs up the database, downloads the newest code, installs it, and runs the bot in the background with pm2, also after a reboot. Use the same command for every later update. See the log with `pm2 logs arena`.
 
-After an update, run `/setup` in Discord once to refresh buttons and channel names. It keeps names you changed yourself.
+After an update, run `/setup` in Discord once to add new channels and refresh buttons and names. It keeps names you changed yourself.
 
 ## Player database
 
@@ -64,7 +76,7 @@ Balance you add by hand is not backed by a deposit. It is handy on testnet. On m
 
 A server administrator runs `/admin` in Discord to get a one-time link. The panel shows activity, held payouts, deposits, withdrawals, recoveries, matches and players. It can pay, refund, cancel, freeze, reset a safekey, download a backup and clear the database. Every action is written to the admin log. Treat downloaded backups as private.
 
-**Clear database** removes players, balances, matches and history. It saves a copy in `backups/` first, and keeps channel settings, frozen players and the admin log. It refuses while matches are open. On mainnet it also refuses while players have a balance or anything is pending. To restore, stop the bot, replace the database file with the backup, delete its `-wal` and `-shm` files, and start again.
+**Clear database** removes players, balances, matches and history. It saves a copy in `backups/` first, and keeps channel settings, frozen players and the admin log. It refuses while matches or tournaments are open. On mainnet it also refuses while players have a balance or anything is pending. To restore, stop the bot, replace the database file with the backup, delete its `-wal` and `-shm` files, and start again.
 
 ## Safekey
 

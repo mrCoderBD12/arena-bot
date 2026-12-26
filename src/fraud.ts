@@ -51,7 +51,7 @@ export function withdrawalNotes(userId: string): string[] {
   const one = (sql: string) => (db.prepare(sql).get(userId) as { s: number | null }).s ?? 0;
   const notes: string[] = [];
   const deposited = one(`SELECT SUM(amount) s FROM transfers WHERE kind = 'deposit' AND dst = ?`);
-  const staked = one(`SELECT SUM(amount) s FROM transfers WHERE kind = 'stake' AND src = ?`);
+  const staked = one(`SELECT SUM(amount) s FROM transfers WHERE kind IN ('stake','entry') AND src = ?`);
   if (deposited > 0 && staked < deposited / 2) notes.push('Played less than half of what they deposited');
   const added = one(`SELECT SUM(amount) s FROM transfers WHERE kind = 'adjust_in' AND dst = ?`);
   if (added) notes.push(`Staff added ${formatUsd(added)} to this balance by hand`);

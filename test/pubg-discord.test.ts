@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import test from 'node:test';
+Object.assign(process.env, { DB_PATH: ':memory:', LTC_NETWORK: 'testnet', DISCORD_TOKEN: 'x', GUILD_ID: 'g' });
+const { Client } = await import('discord.js');
+Client.prototype.login = async function () { return 'x'; };
+const { startBot, NAMES, commands } = await import('../src/discord/bot.ts');
+const { db, getSetting, setSetting } = await import('../src/db.ts');
+const { bus } = await import('../src/bus.ts');
+const L = await import('../src/ledger.ts'), T = await import('../src/tournaments.ts'), M = await import('../src/matches.ts');
+
+const client = await startBot() as any, rooms = new Map<string, any>(); let n = 0, sorted: any[] = [];
+const json = (m: any) => { m.embeds?.forEach((e: any) => e.toJSON()); m.components?.forEach((c: any) => c.toJSON()); return m; };
+const make = (o: any) => {
+  const r: any = { ...o, id: `c${++n}`, parentId: o.parent ?? null, posts: new Map<string, any>(), log: [] as any[] };
+  r.setName = async (x: string) => { r.name = x; }; r.setParent = async (p: string) => { r.parentId = p; };
+  r.send = async (m: any) => { json(m); const id = `m${++n}`; r.posts.set(id, m); r.log.push(m); return { id, pin: async () => {}, delete: async () => {} }; };
+  r.messages = { edit: async (id: string, m: any) => { assert.ok(r.posts.has(id)); r.posts.set(id, json(m)); }, delete: async (id: string) => { r.posts.delete(id); }, fetch: async (id: string) => ({ edit: async (m: any) => r.posts.set(id, json(m)) }) };
+  r.threads = { create: async (o: any) => { const t = make(o); t.isThread = () => true; r.log.push(t); return t; } };
+  rooms.set(r.id, r); return r;
+};
+client.channels = { fetch: async (id: string) => rooms.get(id) ?? null }; client.users = { send: async () => {} }; client.user = { id: 'bot' };
+const guild = { id: 'g', members: { me: { id: 'bot' } }, roles: { create: async () => ({ id: 'staff' }), fetch: async () => ({ id: 'staff' }) }, channels: { create: async (o: any) => make(o), setPositions: async (p: any[]) => { sorted.push(p); } } };
+client.guilds = { fetch: async () => guild };
+const at = (key: string) => rooms.get(getSetting(`ch:${key}`)!);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function act(user: string, kind: 'button' | 'modal' | 'command', name: string, f: Record<string, any> = {}, staff = false) {
+  const out: any = { said: '' }, say = async (m: any) => { out.said = typeof m === 'string' ? m : m.content ?? ''; out.msg = m; out.done = true; };
+  const i: any = Object.assign(new EventEmitter(), { customId: name, commandName: name, guildId: 'g', guild, user: { id: user, displayName: user, username: user }, memberPermissions: { has: () => staff }, member: { roles: { cache: { has: () => false } } },
+    fields: { getTextInputValue: (k: string) => { if (!(k in f)) throw new Error('no field ' + k); return f[k]; } }, options: { getString: (k: string) => f[k] ?? null, getInteger: (k: string) => f[k] ?? null, getAttachment: (k: string) => f[k] },
+    deferred: false, replied: false, isRepliable: () => true, isChatInputCommand: () => kind === 'command', isButton: () => kind === 'button', isStringSelectMenu: () => false, isModalSubmit: () => kind === 'modal',
+    reply: say, followUp: say, editReply: say, update: say, showModal: async (m: any) => { out.modal = m.toJSON(); out.done = true; }, deferUpdate: async () => { i.deferred = true; setTimeout(() => { out.done = true; }, 60); }, deferReply: async () => { i.deferred = true; } });
+  client.emit('interactionCreate', i); for (let k = 0; k < 300 && !out.done; k++) await sleep(10);
+  assert.ok(out.done, `${name} did not answer`); return out;
+}
+const until = async (what: string, f: () => unknown) => { for (let k = 0; k < 500; k++) { if (f()) return; await sleep(10); } assert.fail('never happened: ' + what); };
+const card = (id: number, staff = false) => { const t = T.getTournament(id)!; return JSON.stringify(at(staff ? 'pubg-staff' : 'pubg-tournaments').posts.get(staff ? t.staff_message : t.message) ?? ''); };
+const player = (usd = 10) => { const id = `9${++n}`; L.ensureUser(id, id); db.prepare('UPDATE users SET accepted_at = 1 WHERE id = ?').run(id); if (usd) L.transfer('external', id, usd * 1e6, 'deposit', id); return id; };
+
+test('/setup turns the first version into three sections without losing a channel', async () => {
+  const cat = make({ name: '🎮 Arena' }); setSetting('ch:arena', cat.id); setSetting('staffRole', 'staff');
+  const old: Record<string, any> = {};
+  for (const [k, name] of [['play', '🎮・play'], ['wallet', '💰・wallet'], ['matches', '🎲・matches'], ['results', 'my own name'], ['leaderboard', '🏆・leaderboard']] as const) { old[k] = make({ name, parent: cat.id }); setSetting(`ch:${k}`, old[k].id); }
+  // Before /setup, Ludo still uses the first channels.
+  const a = player(0), b = player(0); M.enqueue(a, 'ludo', 0); M.enqueue(b, 'ludo', 0);
+  await until('thread in the first channel', () => old.matches.log.length);
+  assert.match((await act('boss', 'command', 'tournament', { title: 'x', mode: 'solo', map: 'Livik', starts_in: '2h', fee: '0', prizes: '1' }, true)).said, /run \/setup/);
+  assert.match((await act('boss', 'command', 'setup', {}, true)).said, /ready/);
+  for (const k of Object.keys(NAMES)) assert.ok(at(k), k);
+  for (const k in old) assert.equal(at(k), old[k], `${k} was kept`);
+  assert.equal(cat.name, '♟️ Chess'); assert.equal(old.play.name, NAMES.play); assert.equal(old.results.name, 'my own name');
+  assert.equal(old.wallet.parentId, at('home').id); assert.equal(old.play.parentId, cat.id); assert.equal(at('ludo-play').parentId, at('ludo').id);
+  const size = rooms.size; await act('boss', 'command', 'setup', {}, true); assert.equal(rooms.size, size, 'running it again adds nothing'); assert.equal(sorted.length, 1, 'your order is kept');
+  assert.match(JSON.stringify([...at('ludo-play').posts.values()]), /play:ludo/); assert.doesNotMatch(JSON.stringify([...at('ludo-play').posts.values()]), /play:chess/);
+  for (const g of ['ludo', 'chess'] as const) { const [x, y] = [player(0), player(0)]; M.enqueue(x, g, 0); M.enqueue(y, g, 0); }
+  await until('ludo thread', () => at('ludo-matches').log.length); await until('chess thread', () => old.matches.log.length === 2);
+  assert.equal(commands.length, new Set(commands.map((c) => c.name)).size);
+});
+
+test('a tournament from /tournament to the prizes', async () => {
+  const [a, b, c, out] = [player(), player(), player(), player()] as [string, string, string, string];
+  const o = { title: 'Friday *Cup*', mode: 'duo', map: 'Erangel', starts_in: '2h', fee: '2', prizes: '5, 1', kill_prize: '0.10', slots: 10 };
+  assert.match((await act(a, 'command', 'tournament', o)).said, /Only staff/); assert.match((await act('boss', 'command', 'tournament', { ...o, prizes: '5, x' }, true)).said, /amount/i);
+  assert.match((await act('boss', 'command', 'tournament', o, true)).said, /you pay \*\*\$2\.00\*\*/);
+  const id = (db.prepare('SELECT MAX(id) id FROM tournaments').get() as any).id as number;
+  await until('cards', () => card(id).includes(`t:join:${id}`) && card(id, true).includes(`t:setroom:${id}`)); assert.ok(!/t:(setroom|list|cancel|pay)/.test(card(id)), 'players see no staff buttons');
+  assert.equal((await act(a, 'button', `t:join:${id}`)).modal.components.length, 3);
+  for (const u of [a, b, c]) assert.match((await act(u, 'modal', `tjoin:${id}`, { name: 'P' + u, pubgid: '5' + u + '00', team: 'mate 1\nmate 2' })).said, /slot is/);
+  assert.match((await act(a, 'button', `t:join:${id}`)).said, /already joined/);
+  await until('count', () => card(id).includes('3 of 10'));
+  assert.match((await act(c, 'button', `t:leave:${id}`)).said, /\$2\.00 is back/); assert.equal(L.balance(c), 10e6);
+  for (const x of ['setroom', 'results', 'list', 'cancel', 'cancelyes', 'pay']) assert.match((await act(a, 'button', `t:${x}:${id}:1`)).said, /Only staff/, x);
+  assert.match((await act(a, 'modal', `troom:${id}`, { room: '1', pass: '' })).said, /Only staff/); assert.match((await act(a, 'modal', `tres:${id}`, { lines: '1' })).said, /Only staff/);
+  assert.match((await act(a, 'button', `t:room:${id}`)).said, /not open yet/);
+  await act('boss', 'modal', `troom:${id}`, { room: '778899', pass: 'pw1' }, true);
+  await until('ping', () => at('pubg-tournaments').log.some((m: any) => m.allowedMentions?.users?.length === 2));
+  assert.match((await act(a, 'button', `t:room:${id}`)).said, /778899[\s\S]*pw1[\s\S]*slot 1/); assert.match((await act(out, 'button', `t:room:${id}`)).said, /Only players who joined/);
+  assert.ok(!JSON.stringify(at('pubg-tournaments').log).includes('778899') && !card(id).includes('778899'), 'the room is never public');
+  const png = { url: 'https://cdn.example/x.png', contentType: 'image/png', size: 1000 };
+  assert.match((await act(out, 'command', 'result', { screenshot: png })).said, /not in a tournament/); assert.match((await act(a, 'command', 'result', { screenshot: { ...png, contentType: 'text/html' } })).said, /PNG or JPG/);
+  for (let k = 0; k < 3; k++) assert.match((await act(a, 'command', 'result', { screenshot: png })).said, /sent to staff/); assert.match((await act(a, 'command', 'result', { screenshot: png })).said, /already sent 3/);
+  assert.match(at('pubg-staff').log.at(-1).content, /slot 1/);
+  assert.match((await act('boss', 'modal', `tres:${id}`, { lines: '2 4\n9 1' }, true)).said, /Nobody has slot 9/);
+  await act('boss', 'modal', `tres:${id}`, { lines: '2 4\n1 1' }, true); await until('results card', () => card(id, true).includes(`t:pay:${id}:1`));
+  await act('boss', 'modal', `tres:${id}`, { lines: '1 4\n2 1' }, true); await until('new results card', () => card(id, true).includes(`t:pay:${id}:2`));
+  assert.match((await act('boss', 'button', `t:results:${id}`, {}, true)).modal.components[0].components[0].value, /^1 4\n2 1$/);
+  assert.match(String((await act('boss', 'button', `t:list:${id}`, {}, true)).msg.files[0].attachment), /mate 1 \/ mate 2 \| 1 \| 4 \| \$5\.40/);
+  await act('boss', 'button', `t:pay:${id}:1`, {}, true); assert.equal(L.balance(a), 8e6, 'an old card cannot pay');
+  await act('boss', 'button', `t:pay:${id}:2`, {}, true); await act('boss', 'button', `t:pay:${id}:2`, {}, true);
+  assert.equal(L.balance(a), 13_400_000); assert.equal(L.balance(b), 9_100_000); assert.deepEqual(L.audit(), []);
+  await until('result post', () => at('pubg-results').log.length === 1); assert.match(JSON.stringify(at('pubg-results').log[0]), /\$5\.40/);
+  assert.match(JSON.stringify((await act(a, 'command', 'leaderboard', { game: 'pubg' })).msg), new RegExp(a));
+});
+
+test('a full 100 player tournament fits in Discord messages', async () => {
+  const t = T.createTournament({ title: 'Big', map: 'Livik', mode: 'solo', startsIn: 7_200_000, fee: 0, prizes: [1e6], killPrize: 1e4 });
+  for (let k = 0; k < 100; k++) { const u = `1${String(n).padStart(4, '0')}${String(k).padStart(14, '0')}`; L.ensureUser(u, u); T.joinTournament(t.id, u, '*'.repeat(40), `id${k}xx`); }
+  T.sendRoom(t.id, '1', '1'); T.payTournament(t.id, T.enterResults(t.id, Array.from({ length: 100 }, (_, k) => `${k + 1} 10`).join('\n')).rev);
+  await until('posted', () => at('pubg-results').log.length === 2);
+  for (const c of ['pubg-tournaments', 'pubg-staff', 'pubg-results']) for (const m of at(c).log) { assert.ok((m.content ?? '').length <= 2000); assert.ok((m.allowedMentions?.users ?? []).length <= 100); }
+  const x = T.createTournament({ title: 'Off', map: 'Livik', mode: 'solo', startsIn: 7_200_000, fee: 0, prizes: [1e6], killPrize: 0 }); await until('card', () => card(x.id).includes('t:join'));
+  const ask = await act('boss', 'button', `t:cancel:${x.id}`, {}, true); assert.match(JSON.stringify(ask.msg.components), /cancelyes/);
+  await act('boss', 'button', `t:cancelyes:${x.id}`, {}, true); await until('cancelled', () => card(x.id).includes('Cancelled')); assert.ok(!card(x.id).includes('t:join'));
+  bus.removeAllListeners();
+});

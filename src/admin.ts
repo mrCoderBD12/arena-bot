@@ -62,6 +62,8 @@ export function dashboard(days: number, search: string, sort = 'balance', page =
     withdrawals: db.prepare(`SELECT w.*, u.name FROM withdrawals w JOIN users u ON u.id = w.user_id ORDER BY w.status = 'requested' DESC, w.id DESC LIMIT 100`).all(),
     invoices: db.prepare(`SELECT i.*, u.name FROM invoices i JOIN users u ON u.id = i.user_id ORDER BY i.status = 'review' DESC, i.id DESC LIMIT 100`).all(),
     depositAddress: config.ltcAddress,
+    tournaments: db.prepare(`SELECT t.*, (SELECT COUNT(*) FROM entries WHERE tournament_id = t.id AND status = 'in') joined, (SELECT SUM(prize) FROM entries WHERE tournament_id = t.id) paid
+      FROM tournaments t ORDER BY t.status IN ('open','closed','review') DESC, t.starts_at DESC LIMIT 50`).all(),
     recoveries: db.prepare(`SELECT r.*, o.name old_name, n.name new_name FROM recoveries r JOIN users o ON o.id = r.old_id JOIN users n ON n.id = r.new_id
       ORDER BY r.status IN ('pending','disputed') DESC, r.id DESC LIMIT 50`).all(),
     matches: (db.prepare(`SELECT * FROM (SELECT m.*, ${names} FROM matches m) WHERE id LIKE @q ESCAPE '\\' OR n0 LIKE @q ESCAPE '\\' OR n1 LIKE @q ESCAPE '\\' OR p0 = @s OR p1 = @s
@@ -132,6 +134,8 @@ export function clearBlockers(): string[] {
   const out: string[] = [];
   const open = n(`SELECT COUNT(*) n FROM matches WHERE status IN ('waiting','active','held')`);
   if (open) out.push(`${open} open or held matches`);
+  const running = n(`SELECT COUNT(*) n FROM tournaments WHERE status IN ('open','closed','review')`);
+  if (running) out.push(`${running} unfinished tournaments`);
   if (config.network === 'mainnet') {
     if (n('SELECT COALESCE(SUM(a.balance), 0) n FROM accounts a JOIN users u ON u.id = a.id')) out.push('players still have real balances');
     if (n(`SELECT COUNT(*) n FROM withdrawals WHERE status = 'requested'`)) out.push('unpaid withdrawals');
@@ -150,7 +154,7 @@ export function clearDatabase(admin: string): string {
   db.transaction(() => {
     // Bans outlive a clear. Accounts closed by a recovery are not bans.
     const frozen = db.prepare('SELECT id, name, username, note, created_at FROM users WHERE frozen = 1 AND moved_to IS NULL').all() as { id: string; name: string }[];
-    for (const t of ['flags', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'invoices', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
+    for (const t of ['flags', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'invoices', 'entries', 'tournaments', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
       db.prepare(`DELETE FROM ${t}`).run();
     db.prepare('UPDATE users SET moved_to = NULL').run();
     db.prepare('DELETE FROM users').run();

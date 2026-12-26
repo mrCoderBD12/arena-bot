@@ -10,6 +10,7 @@ export interface Events {
   /** A held match was decided by staff. */
   'match:resolved': [Match];
   'match:update': [string];
+  'tournament': [{ id: number; what: 'changed' | 'closed' | 'room' | 'review' | 'done' | 'cancelled' }];
   /** Any change of a deposit after it was created. */
   'invoice': [Invoice];
   'withdrawal:requested': [{ id: number; notes: string[] }];

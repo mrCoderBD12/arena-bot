@@ -19,8 +19,11 @@ export interface Player {
   status: string; moved_to: string | null; note: string; joined_at: number | null; last_seen: number | null;
 }
 export const player = (id: string) => db.prepare('SELECT * FROM players WHERE user_id = ?').get(id) as Player | undefined;
-export const leaderboard = (limit = 10) =>
-  db.prepare(`SELECT * FROM players WHERE wins > 0 AND status NOT IN ('frozen','moved') ORDER BY wins DESC, losses, won DESC LIMIT ?`).all(limit) as Player[];
+export interface Rank { user_id: string; wins: number; losses: number }
+export const leaderboard = (game: 'chess' | 'ludo', limit = 10) => db.prepare(`
+  SELECT u.id user_id, SUM((m.winner = 0) = (m.p0 = u.id)) wins, SUM((m.winner = 0) != (m.p0 = u.id)) losses
+  FROM matches m JOIN users u ON u.id IN (m.p0, m.p1) WHERE m.game = ? AND m.status = 'settled' AND m.winner IS NOT NULL AND u.frozen = 0
+  GROUP BY u.id HAVING wins > 0 ORDER BY wins DESC, losses LIMIT ?`).all(game, limit) as Rank[];
 
 export function report(from: number, to: number) {
   const sum = (sql: string) => (db.prepare(sql).get(from, to) as { s: number | null }).s ?? 0;
@@ -32,7 +35,8 @@ export function report(from: number, to: number) {
     chess: count(`game = 'chess' AND status != 'refunded'`), ludo: count(`game = 'ludo' AND status != 'refunded'`),
     refunded: count(`status = 'refunded'`), flagged: count('risk > 0'),
     held: (db.prepare(`SELECT COUNT(*) s FROM matches WHERE status = 'held'`).get() as { s: number }).s,
-    deposits: kind('deposit'), withdrawals: kind('withdraw'), staked: kind('stake'), fees: kind('fee'), adjusted: kind('adjust_in') - kind('adjust_out'),
+    deposits: kind('deposit'), withdrawals: kind('withdraw'), staked: kind('stake'), fees: kind('fee'), entries: kind('entry_fee'), prizes: kind('prize'),
+    tournaments: sum(`SELECT COUNT(*) s FROM tournaments WHERE status = 'done' AND ended_at >= ? AND ended_at < ?`), adjusted: kind('adjust_in') - kind('adjust_out'),
     owed: (db.prepare(`SELECT COALESCE(SUM(a.balance), 0) s FROM accounts a JOIN users u ON u.id = a.id`).get() as { s: number }).s + balance('escrow'),
     house: balance('house'), top, problems: audit(),
   };

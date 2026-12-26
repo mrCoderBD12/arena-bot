@@ -7,7 +7,7 @@ import { flagsOf, payout, prize, type Game, type Match } from '../matches.ts';
 import { rivals, type Invoice } from '../invoices.ts';
 import { txUrl } from '../ltc/explorer.ts';
 import { formatLtc, formatUsd, ltcAmount } from '../money.ts';
-import type { Player, report } from '../report.ts';
+import type { Player, Rank, report } from '../report.ts';
 import type { Withdrawal } from '../withdrawals.ts';
 
 const GREEN = 0x1f8a5b, AMBER = 0xd9902f, RED = 0xc8443a, SLATE = 0x3d4b5c;
@@ -20,18 +20,18 @@ const stakeText = (m: Match) => (m.stake ? `${formatUsd(m.stake)} each` : 'Free 
 const winnerId = (m: Match) => (m.winner === 0 ? m.p0 : m.p1);
 const when = (ms: number) => `<t:${Math.floor(ms / 1000)}:R>`;
 
-export const lobbyPanel = () => ({
-  embeds: [embed(GREEN, '🎮  Play a match', [
-    '**1.**  Pick a game and a stake. You are paired with the next player who picks the same.',
+export const lobbyPanel = (game: Game) => ({
+  embeds: [embed(GREEN, `${ICON[game]}  Play ${GAME[game]}`, [
+    '**1.**  Choose a stake. You are paired with the next player who picks the same.',
     '**2.**  A private thread opens. Get your one-time match key there.',
     '**3.**  Play in your browser. The result and payout are automatic.',
   ].join('\n')).addFields(
-    { name: '♟️  Chess', value: `${config.chessMinutes} min + ${config.chessIncrement}s per move`, inline: true },
-    { name: '🎲  Ludo', value: `2 players, ${config.ludoTurnSeconds}s per turn`, inline: true },
+    game === 'chess' ? { name: '⏱️  Time', value: `${config.chessMinutes} min + ${config.chessIncrement}s per move`, inline: true }
+      : { name: '⏱️  Time', value: `2 players, ${config.ludoTurnSeconds}s per turn`, inline: true },
     { name: '🏆  Winner gets', value: `The pot minus ${config.feeBps / 100}%\nDraws are refunded`, inline: true })],
   components: [
-    row(btn('play:chess', ICON.chess, 'Play Chess', ButtonStyle.Success), btn('play:ludo', ICON.ludo, 'Play Ludo', ButtonStyle.Success), btn('waiting', '👀', 'Who is waiting')),
-    row(btn('mykey', '🔑', 'My match key', ButtonStyle.Primary), btn('profile', '📊', 'My stats'), btn('howto', '📖', 'How to play'), btn('leave', '🚪', 'Leave queue')),
+    row(btn(`play:${game}`, ICON[game], `Play ${GAME[game]}`, ButtonStyle.Success), btn('mykey', '🔑', 'My match key', ButtonStyle.Primary), btn(`waiting:${game}`, '👀', 'Who is waiting')),
+    row(btn('profile', '📊', 'My stats'), btn(`howto:${game}`, '📖', 'How to play'), btn('leave', '🚪', 'Leave queue')),
   ],
 });
 
@@ -47,11 +47,11 @@ export const walletPanel = () => ({
   ],
 });
 
-export const howTo = () => ({ embeds: [embed(GREEN, '📖  How to play', [
-  `**♟️ Chess**\nNormal rules. Each side has ${config.chessMinutes} minutes, plus ${config.chessIncrement} seconds for every move. If your time runs out, you lose.`,
-  '**🎲 Ludo**\nTap the dice. Roll a 6 to bring a token out. A 6, a capture or a token reaching home gives another roll. Three sixes in a row lose the turn. Stars and coloured start squares are safe. Two of your tokens on one square make a block that cannot be captured or passed. All four tokens home wins.',
-  `**⏱️ Missing a turn**\nIn Ludo the game moves for you, and the third miss in a row loses. If a player does not join within ${config.joinMinutes} minutes, both stakes are refunded.`,
-].join('\n\n'))] });
+export const howTo = (game?: Game) => ({ embeds: [embed(GREEN, '📖  How to play', [
+  game !== 'ludo' && `**♟️ Chess**\nNormal rules. Each side has ${config.chessMinutes} minutes, plus ${config.chessIncrement} seconds for every move. If your time runs out, you lose.`,
+  game !== 'chess' && '**🎲 Ludo**\nTap the dice. Roll a 6 to bring a token out. A 6, a capture or a token reaching home gives another roll. Three sixes in a row lose the turn. Stars and coloured start squares are safe. Two of your tokens on one square make a block that cannot be captured or passed. All four tokens home wins.',
+  `**⏱️ Not playing**\n${game === 'chess' ? '' : 'If you miss a turn in Ludo, the game moves for you, and the third miss in a row loses. '}If a player does not join within ${config.joinMinutes} minutes, both stakes are refunded.`,
+].filter(Boolean).join('\n\n'))] });
 
 export const waitingCard = (q: { game: Game; stake: number; n: number }[]) => ({ embeds: [embed(SLATE, '👀  Waiting for an opponent',
   q.map((x) => `${ICON[x.game]}  **${GAME[x.game]}**  ${x.stake ? formatUsd(x.stake) : 'free practice'}: ${x.n} waiting`).join('\n') || 'Nobody right now. Pick a game and you will be first in line.')] });
@@ -65,16 +65,21 @@ export function profileCard(p: Player) {
       f('🛡️  Safekey', p.safekey ? 'Saved' : 'Not set'), ...(p.joined_at ? [f('📅  Joined', `<t:${Math.floor(p.joined_at / 1000)}:D>`)] : []))] };
 }
 
-export const leaderboardCard = (top: Player[]) => ({
-  embeds: [embed(0xd4a72c, '🏆  Leaderboard', top.map((p, i) => `${['🥇', '🥈', '🥉'][i] ?? `**${i + 1}.**`}  <@${p.user_id}>  **${p.wins}** won, ${p.losses} lost`).join('\n') || 'No wins yet. The first spot is open.')
-    .setFooter({ text: 'Most wins, all games. Updates by itself.' })],
+export const pubgBoard = (top: { user_id: string; wins: number; kills: number; prize: number }[]) => ({
+  embeds: [embed(0xd4a72c, '🏆  PUBG leaderboard', top.map((p, i) => `${['🥇', '🥈', '🥉'][i] ?? `**${i + 1}.**`}  <@${p.user_id}>  **${p.wins}** won, ${p.kills} kills, ${formatUsd(p.prize)}`).join('\n') || 'No results yet. The first spot is open.')
+    .setFooter({ text: 'Most tournaments won, then kills. Updates by itself.' })],
+  allowedMentions: { parse: [] },
+});
+export const leaderboardCard = (game: Game, top: Rank[]) => ({
+  embeds: [embed(0xd4a72c, `🏆  ${GAME[game]} leaderboard`, top.map((p, i) => `${['🥇', '🥈', '🥉'][i] ?? `**${i + 1}.**`}  <@${p.user_id}>  **${p.wins}** won, ${p.losses} lost`).join('\n') || 'No wins yet. The first spot is open.')
+    .setFooter({ text: 'Most wins. Updates by itself.' })],
   allowedMentions: { parse: [] },
 });
 
 export const rules = () => ({
   embeds: [embed(AMBER, '📜  Before you start', [
     '• You are 18 or older, and playing for stakes is legal where you live.',
-    '• One account per person. No chess engines, scripts or outside help.',
+    '• One account per person. No chess engines, scripts, game hacks or outside help.',
     '• Suspicious matches are held until staff review them.',
     '• If you leave a match, your clock keeps running.',
   ].join('\n'))],
@@ -181,7 +186,7 @@ export function reportCard(title: string, r: ReturnType<typeof report>) {
     .addFields(
       f('Chess matches', r.chess), f('Ludo matches', r.ludo), f('Cancelled or refunded', r.refunded),
       f('Deposits', formatUsd(r.deposits)), f('Withdrawals paid', formatUsd(r.withdrawals)), f('Total staked', formatUsd(r.staked)),
-      f('Fees earned', formatUsd(r.fees)), ...(r.adjusted ? [f('Added by staff', formatUsd(r.adjusted))] : []), f('Flagged matches', r.flagged), f('Waiting for review', r.held),
+      f('Match fees', formatUsd(r.fees)), f('PUBG tournaments', r.tournaments), f('PUBG entry fees', formatUsd(r.entries)), f('PUBG prizes', formatUsd(r.prizes)), ...(r.adjusted ? [f('Added by staff', formatUsd(r.adjusted))] : []), f('Flagged matches', r.flagged), f('Waiting for review', r.held),
       f('Owed to players', formatUsd(r.owed)), f('House balance', formatUsd(r.house)),
       { name: 'Top winners', value: r.top.map((t, i) => `${i + 1}. <@${t.id}>: ${t.wins}`).join('\n') || 'None' })] };
 }

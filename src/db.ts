@@ -119,6 +119,23 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   status TEXT NOT NULL CHECK (status IN ('requested','paid','rejected')),
   txid TEXT, by_staff TEXT, at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tournaments (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, map TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('solo','duo','squad')),
+  starts_at INTEGER NOT NULL, closes_at INTEGER NOT NULL,
+  fee INTEGER NOT NULL, slots INTEGER NOT NULL, min INTEGER NOT NULL, prizes TEXT NOT NULL, kill_prize INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('open','closed','review','done','cancelled')),
+  room_id TEXT, room_pass TEXT, results TEXT, rev INTEGER NOT NULL DEFAULT 0,
+  message TEXT, staff_message TEXT, reason TEXT, created_at INTEGER NOT NULL, ended_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS entries (
+  id INTEGER PRIMARY KEY, tournament_id INTEGER NOT NULL REFERENCES tournaments(id), user_id TEXT NOT NULL REFERENCES users(id),
+  slot INTEGER NOT NULL, name TEXT NOT NULL, pubg_id TEXT NOT NULL, team TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('in','out')), place INTEGER, kills INTEGER NOT NULL DEFAULT 0, prize INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS entries_user ON entries(tournament_id, user_id) WHERE status = 'in';
+CREATE UNIQUE INDEX IF NOT EXISTS entries_slot ON entries(tournament_id, slot) WHERE status = 'in';
+CREATE UNIQUE INDEX IF NOT EXISTS entries_pubg ON entries(tournament_id, pubg_id COLLATE NOCASE) WHERE status = 'in';
+CREATE INDEX IF NOT EXISTS entries_player ON entries(user_id);
 INSERT OR IGNORE INTO accounts(id) VALUES ('external'), ('escrow'), ('house');
 
 CREATE TABLE IF NOT EXISTS safekeys (
@@ -172,8 +189,8 @@ SELECT u.name AS user, u.username, u.id AS user_id,
   a.balance,
   (SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE dst = u.id AND kind = 'deposit') AS deposited,
   (SELECT COALESCE(SUM(amount), 0) FROM withdrawals WHERE user_id = u.id AND status = 'paid') AS withdrawn,
-  (SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE src = u.id AND kind = 'stake') AS staked,
-  (SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE dst = u.id AND kind = 'payout') AS won,
+  (SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE src = u.id AND kind IN ('stake','entry')) AS staked,
+  (SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE dst = u.id AND kind IN ('payout','prize')) AS won,
   (SELECT COUNT(*) FROM matches WHERE status = 'settled' AND ((p0 = u.id AND winner = 0) OR (p1 = u.id AND winner = 1))) AS wins,
   (SELECT COUNT(*) FROM matches WHERE status = 'settled' AND ((p0 = u.id AND winner = 1) OR (p1 = u.id AND winner = 0))) AS losses,
   (SELECT COUNT(*) FROM matches WHERE status = 'settled' AND winner IS NULL AND (p0 = u.id OR p1 = u.id)) AS draws,

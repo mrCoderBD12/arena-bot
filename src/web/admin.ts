@@ -9,6 +9,7 @@ import { cancelMatch, resolveHeld, setFrozen } from '../matches.ts';
 import { decideRecovery, issueSafekey, resetSafekey } from '../recovery.ts';
 import { approveInvoice, rejectInvoice } from '../invoices.ts';
 import { formatUsd, parseUsd } from '../money.ts';
+import { cancelTournament } from '../tournaments.ts';
 import { closeWithdrawal } from '../withdrawals.ts';
 
 interface Tools { limited(ip: string): boolean; secure: boolean; cookies(h?: string): Record<string, string> }
@@ -62,6 +63,7 @@ export function adminRoutes(app: Express, { limited, secure, cookies }: Tools) {
     switch (action) {
       case 'release': case 'refund': case 'freeze-both': resolveHeld(id, action === 'freeze-both' ? 'freeze' : action); break;
       case 'cancel': cancelMatch(id); break;
+      case 'cancel-tournament': cancelTournament(Number(id), 'cancelled by staff'); break;
       case 'paid': closeWithdrawal(Number(id), admin, true, String(value ?? '')); break;
       case 'reject': closeWithdrawal(Number(id), admin, false); break;
       case 'approve-deposit': {

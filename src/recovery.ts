@@ -60,7 +60,8 @@ export function disputeRecovery(oldId: string) {
 /** Money still tied up in a match or withdrawal would later return to the old account, so wait for it. */
 const busy = (user: string) =>
   !!db.prepare(`SELECT 1 FROM matches WHERE status IN ('waiting','active','held') AND (p0 = ? OR p1 = ?)`).get(user, user)
-  || !!db.prepare(`SELECT 1 FROM withdrawals WHERE status = 'requested' AND user_id = ?`).get(user);
+  || !!db.prepare(`SELECT 1 FROM withdrawals WHERE status = 'requested' AND user_id = ?`).get(user)
+  || !!db.prepare(`SELECT 1 FROM entries e JOIN tournaments t ON t.id = e.tournament_id WHERE e.user_id = ? AND e.status = 'in' AND t.status IN ('open','closed','review')`).get(user);
 
 export function decideRecovery(id: number, approve: boolean): Recovery {
   const done = db.transaction(() => {
@@ -68,7 +69,7 @@ export function decideRecovery(id: number, approve: boolean): Recovery {
     if (!r || (r.status !== 'pending' && r.status !== 'disputed')) throw new UserError('This recovery was already decided.');
     if (approve) {
       if (getUser(r.old_id)!.frozen || getUser(r.new_id)!.frozen) throw new UserError('One of the accounts is frozen. Unfreeze it first.');
-      if (busy(r.old_id)) throw new UserError('The old account still has an open match or withdrawal.');
+      if (busy(r.old_id)) throw new UserError('The old account still has an open match, tournament or withdrawal.');
       const amount = balance(r.old_id);
       if (amount > 0) transfer(r.old_id, r.new_id, amount, 'recovery', String(r.id));
       db.prepare('UPDATE users SET moved_to = ?, frozen = 1 WHERE id = ?').run(r.new_id, r.old_id);

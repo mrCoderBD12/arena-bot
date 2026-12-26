@@ -17,6 +17,8 @@ import { leaderboard, player, report } from '../report.ts';
 import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel } from '../withdrawals.ts';
 import { issueAdminKey, log } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
+import { pubgTop } from '../tournaments.ts';
+import { pubg } from './pubg.ts';
 import * as ui from './ui.ts';
 
 const DAY = 86_400_000;
@@ -31,7 +33,20 @@ export const commands = [
   new SlashCommandBuilder().setName('admin').setDescription('Get a private link to the admin panel').setDefaultMemberPermissions(P.Administrator),
   new SlashCommandBuilder().setName('balance').setDescription('Show your balance'),
   new SlashCommandBuilder().setName('profile').setDescription('Show your stats and balance'),
-  new SlashCommandBuilder().setName('leaderboard').setDescription('Show the players with the most wins'),
+  new SlashCommandBuilder().setName('leaderboard').setDescription('Show the best players')
+    .addStringOption((o) => o.setName('game').setDescription('Game').setRequired(true).addChoices({ name: 'Chess', value: 'chess' }, { name: 'Ludo', value: 'ludo' }, { name: 'PUBG', value: 'pubg' })),
+  new SlashCommandBuilder().setName('result').setDescription('Send staff the screenshot of your PUBG tournament result')
+    .addAttachmentOption((o) => o.setName('screenshot').setDescription('The result screen').setRequired(true)),
+  new SlashCommandBuilder().setName('tournament').setDescription('Staff: open a PUBG tournament')
+    .addStringOption((o) => o.setName('title').setDescription('Name of the tournament').setMaxLength(80).setRequired(true))
+    .addStringOption((o) => o.setName('mode').setDescription('Team size').setRequired(true).addChoices({ name: 'Solo', value: 'solo' }, { name: 'Duo', value: 'duo' }, { name: 'Squad', value: 'squad' }))
+    .addStringOption((o) => o.setName('map').setDescription('Map').setRequired(true).addChoices(...['Erangel', 'Miramar', 'Sanhok', 'Vikendi', 'Livik', 'Other'].map((m) => ({ name: m, value: m }))))
+    .addStringOption((o) => o.setName('starts_in').setDescription('Time from now, such as 2h, 90m or 1d 3h').setRequired(true))
+    .addStringOption((o) => o.setName('fee').setDescription('Entry fee in dollars, per player or team. 0 is free').setRequired(true))
+    .addStringOption((o) => o.setName('prizes').setDescription('Dollars for 1st, 2nd, 3rd and so on, such as 20, 10, 5'))
+    .addStringOption((o) => o.setName('kill_prize').setDescription('Dollars for every kill'))
+    .addIntegerOption((o) => o.setName('slots').setDescription('Most players or teams').setMinValue(2).setMaxValue(100))
+    .addIntegerOption((o) => o.setName('minimum').setDescription('With fewer than this, everyone is refunded').setMinValue(2).setMaxValue(100)),
   new SlashCommandBuilder().setName('report').setDescription('Staff: activity and money report')
     .addIntegerOption((o) => o.setName('days').setDescription('How many days back').setMinValue(1).setMaxValue(365)),
   new SlashCommandBuilder().setName('freeze').setDescription('Staff: stop a player from playing and withdrawing')
@@ -42,11 +57,19 @@ export const commands = [
 
 /** Channel names people see. The key is what the database remembers. */
 export const NAMES: Record<string, string> = {
-  arena: '🎮 Arena', play: '🎮・play', wallet: '💰・wallet', matches: '🎲・matches', results: '📢・results', leaderboard: '🏆・leaderboard',
+  home: '💰 Arena Wallet', wallet: '💰・wallet',
+  // The chess keys have no prefix, because these were the only game channels at first.
+  arena: '♟️ Chess', play: '♟️・play-chess', matches: '⚔️・chess-matches', results: '📢・chess-results', leaderboard: '🏆・chess-leaderboard',
+  ludo: '🎲 Ludo', 'ludo-play': '🎲・play-ludo', 'ludo-matches': '⚔️・ludo-matches', 'ludo-results': '📢・ludo-results', 'ludo-leaderboard': '🏆・ludo-leaderboard',
+  pubg: '🔫 PUBG', 'pubg-tournaments': '🔫・tournaments', 'pubg-results': '📢・pubg-results', 'pubg-leaderboard': '🏆・pubg-leaderboard',
   deposits: '📥 Deposits', payouts: '📤 Withdrawals',
-  staff: '🛡️ Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', reports: '📈・reports',
+  staff: '🛡️ Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', 'pubg-staff': '🔫・pubg-staff', reports: '📈・reports',
 };
-const OLD_NAMES: Record<string, string> = { arena: 'Arena', staff: 'Arena Staff' };
+/** Names given by earlier versions. */
+const OLD_NAMES: Record<string, string[]> = {
+  arena: ['Arena', '🎮 Arena'], staff: ['Arena Staff'], play: ['play', '🎮・play'], matches: ['matches', '🎲・matches'], results: ['results', '📢・results'], leaderboard: ['leaderboard', '🏆・leaderboard'],
+};
+const keyOf = (game: Game, key: string) => (game === 'chess' ? key : `ludo-${key}`);
 
 export async function startBot() {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -102,7 +125,7 @@ export async function startBot() {
 
     /** Gives channels from the first version their new name, but leaves names you chose yourself. */
     const rename = async (c: { name: string; setName(n: string): Promise<unknown> }, key: string) => {
-      if (c.name === (OLD_NAMES[key] ?? key)) await c.setName(NAMES[key]!).catch((e) => console.error(`Could not rename ${key}:`, e.message));
+      if ((OLD_NAMES[key] ?? [key]).includes(c.name)) await c.setName(NAMES[key]!).catch((e) => console.error(`Could not rename ${key}:`, e.message));
     };
     const category = async (key: string) => {
       const old = await channel(key);
@@ -121,19 +144,33 @@ export async function startBot() {
       setSetting(`msg:${key}`, msg.id);
       await msg.pin().catch(() => {});
     };
-    const arena = await category('arena');
-    await text('play', arena, 'Find an opponent', readOnly, ui.lobbyPanel());
-    await text('wallet', arena, 'Deposit and withdraw', readOnly, ui.walletPanel());
-    await text('matches', arena, 'Your private match threads appear here', staffThreads);
-    await text('results', arena, 'Automatic match reports', readOnly);
-    await text('leaderboard', arena, 'Players with the most wins', readOnly, ui.leaderboardCard(leaderboard()));
+    const isNew = !await channel('home') || !await channel('ludo') || !await channel('pubg');
+    const home = await category('home'), arena = await category('arena');
+    const wallet = await channel('wallet');
+    if (wallet && wallet.parentId === arena) await wallet.setParent(home, { lockPermissions: false }); // it used to be next to the chess channels
+    await text('wallet', home, 'Deposit and withdraw, for all games', readOnly, ui.walletPanel());
+    for (const game of ['chess', 'ludo'] as const) {
+      const parent = game === 'chess' ? arena : await category('ludo'), name = ui.GAME[game];
+      await text(keyOf(game, 'play'), parent, `Find a ${name} opponent`, readOnly, ui.lobbyPanel(game));
+      await text(keyOf(game, 'matches'), parent, 'Your private match threads appear here', staffThreads);
+      await text(keyOf(game, 'results'), parent, `${name} results`, readOnly);
+      await text(keyOf(game, 'leaderboard'), parent, `Best ${name} players`, readOnly, ui.leaderboardCard(game, leaderboard(game)));
+    }
+    const pubgRoom = await category('pubg');
+    await text('pubg-tournaments', pubgRoom, 'Join a tournament', readOnly);
+    await text('pubg-results', pubgRoom, 'Tournament winners', readOnly);
+    await text('pubg-leaderboard', pubgRoom, 'Best PUBG players', readOnly, ui.pubgBoard(pubgTop()));
     await category('deposits');
     await category('payouts');
     const staff = await category('staff');
     await text('fraud-alerts', staff, 'Flagged matches and held payouts', staffOnly);
     await depositDesk();
     await text('withdrawals', staff, 'Withdrawals to pay', staffOnly);
+    await text('pubg-staff', staff, 'Run tournaments, check screenshots, pay prizes', staffOnly);
     await text('reports', staff, 'Daily reports', staffOnly);
+    // Put the sections in a sensible order once. Later runs leave your own order alone.
+    if (isNew) await guild.channels.setPositions(['home', 'arena', 'ludo', 'pubg', 'deposits', 'payouts', 'staff'].map((k, position) => ({ channel: getSetting(`ch:${k}`)!, position }))).catch((e) => console.error('Could not sort the sections:', e.message));
+    tours.refresh();
   }
 
   async function command(i: ChatInputCommandInteraction) {
@@ -148,7 +185,12 @@ export async function startBot() {
       return i.reply(quiet(ui.adminReply(issueAdminKey(i.user.id))));
     }
     if (i.commandName === 'profile') return i.reply(quiet(ui.profileCard(player(i.user.id)!)));
-    if (i.commandName === 'leaderboard') return i.reply(quiet(ui.leaderboardCard(leaderboard())));
+    if (i.commandName === 'leaderboard') {
+      const game = i.options.getString('game', true);
+      return i.reply(quiet(game === 'pubg' ? ui.pubgBoard(pubgTop()) : ui.leaderboardCard(game as Game, leaderboard(game as Game))));
+    }
+    if (i.commandName === 'result') return tours.result(i);
+    if (i.commandName === 'tournament') return tours.create(i);
     if (i.commandName === 'balance') return say(i, `Your balance is **${formatUsd(balance(i.user.id))}**.`);
     needStaff(i);
     if (i.commandName === 'report') {
@@ -168,12 +210,12 @@ export async function startBot() {
       db.prepare('UPDATE users SET accepted_at = COALESCE(accepted_at, ?) WHERE id = ?').run(Date.now(), me);
       return i.update({ content: 'Thanks. Press the button you wanted again.', embeds: [], components: [] });
     }
-    if (['play', 'w'].includes(action!) && !getUser(me)!.accepted_at) return i.reply(quiet(ui.rules()));
+    if ((['play', 'w'].includes(action!) || i.customId.startsWith('t:join:')) && !getUser(me)!.accepted_at) return i.reply(quiet(ui.rules()));
     switch (action) {
       case 'play': return i.reply(quiet(ui.stakePicker(a as Game)));
-      case 'waiting': return i.reply(quiet(ui.waitingCard(queueCounts())));
+      case 'waiting': return i.reply(quiet(ui.waitingCard(queueCounts().filter((q) => !a || q.game === a))));
       case 'profile': return i.reply(quiet(ui.profileCard(player(me)!)));
-      case 'howto': return i.reply(quiet(ui.howTo()));
+      case 'howto': return i.reply(quiet(ui.howTo((a || undefined) as Game | undefined)));
       case 'leave': return say(i, leaveQueue(me) ? 'You left the queue.' : 'You are not in a queue.');
       case 'key': return i.reply(quiet(ui.keyReply(issueKey(a, me))));
       case 'mykey': {
@@ -188,6 +230,7 @@ export async function startBot() {
         return say(i, 'Staff have been called to this thread.');
       }
       case 'w': return wallet(i, a);
+      case 't': return tours.button(i);
       case 'held': {
         needStaff(i);
         const m = resolveHeld(b, a as 'release' | 'refund' | 'freeze');
@@ -221,7 +264,7 @@ export async function startBot() {
     if (what === 'dispute') { disputeRecovery(me); return say(i, 'Recovery stopped. Your account stays paused until staff decide.'); }
     if (what === 'withdraw') return i.showModal(ui.withdrawModal());
     if (what === 'history') {
-      const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff' };
+      const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize' };
       return say(i, history(me).map((h) => `<t:${Math.floor(h.at / 1000)}:d> ${names[h.kind] ?? h.kind}: **${h.dst === me ? '+' : '-'}${formatUsd(h.amount)}**`).join('\n') || 'No activity yet.');
     }
     if (!config.ltcAddress) throw new UserError('Deposits are not set up yet.');
@@ -299,7 +342,7 @@ export async function startBot() {
     const game = i.customId.split(':')[1] as Game;
     const stake = Number(i.values[0]);
     const m = enqueue(i.user.id, game, stake);
-    return i.update({ content: m ? 'Opponent found. Your private thread is opening in the matches channel.' : `Looking for a ${ui.GAME[game]} opponent (${stake ? formatUsd(stake) : 'free'}). You will be pinged. The search ends after 10 minutes.`, components: [] });
+    return i.update({ content: m ? 'Opponent found. Your private thread is opening now. You will be pinged.' : `Looking for a ${ui.GAME[game]} opponent (${stake ? formatUsd(stake) : 'free'}). You will be pinged. The search ends after 10 minutes.`, components: [] });
   }
 
   async function modal(i: ModalSubmitInteraction) {
@@ -341,8 +384,9 @@ export async function startBot() {
     if (i.customId === 'replacekey') return i.reply(quiet(ui.safekeyReply(replaceSafekey(i.user.id, i.fields.getTextInputValue('key')))));
     if (i.customId === 'recover') {
       const r = startRecovery(i.user.id, i.fields.getTextInputValue('key'));
-      return say(i, `Safekey accepted. Your balance moves to this account <t:${Math.floor(r.ready_at / 1000)}:R>, once any open match or withdrawal is finished.`);
+      return say(i, `Safekey accepted. Your balance moves to this account <t:${Math.floor(r.ready_at / 1000)}:R>, once any open match, tournament or withdrawal is finished.`);
     }
+    if (/^t(join|room|res):/.test(i.customId)) return tours.modal(i);
     needStaff(i);
     const id = Number(i.customId.split(':')[1]), txid = i.fields.getTextInputValue('txid');
     if (i.customId.startsWith('invok:')) {
@@ -375,6 +419,9 @@ export async function startBot() {
   /* ---------- game events to channels ---------- */
 
   const safely = <A extends unknown[]>(fn: (...a: A) => Promise<unknown>) => (...a: A) => void fn(...a).catch((e) => console.error('Discord update failed:', e.message));
+  const tours = pubg({ channel, isStaff, safely });
+  /** Until /setup makes the Ludo channels, Ludo keeps using the first ones. */
+  const gameChannel = async (game: Game, key: string) => (await channel(keyOf(game, key))) ?? channel(key);
   const inThread = async (m: Match, msg: object) => {
     const t = m.thread_id ? await client.channels.fetch(m.thread_id).catch(() => null) : null;
     if (t?.isThread()) { await t.send(msg); return t; }
@@ -382,7 +429,7 @@ export async function startBot() {
   };
 
   bus.on('match:created', safely(async (m) => {
-    const parent = await channel('matches');
+    const parent = await gameChannel(m.game, 'matches');
     if (!parent) throw new Error('run /setup first');
     const t = await parent.threads.create({ name: `${ui.ICON[m.game]} ${ui.GAME[m.game]} ${m.id}`, type: ChannelType.PrivateThread, invitable: false, autoArchiveDuration: 60 });
     db.prepare('UPDATE matches SET thread_id = ? WHERE id = ?').run(t.id, m.id);
@@ -392,12 +439,12 @@ export async function startBot() {
   bus.on('match:ended', safely(async (e) => {
     const m = getMatch(e.id)!;
     if (m.risk > 0) await (await channel('fraud-alerts'))?.send(ui.fraudCard(m));
-    if (m.started_at) await (await channel('results'))?.send(ui.resultCard(m));
+    if (m.started_at) await (await gameChannel(m.game, 'results'))?.send(ui.resultCard(m));
     const t = await inThread(m, ui.resultCard(m));
     if (t && m.status !== 'held') setTimeout(() => void t.edit({ locked: true, archived: true }).catch(() => {}), 5 * 60_000);
   }));
   bus.on('match:resolved', safely(async (m) => {
-    await (await channel('results'))?.send(ui.resultCard(m));
+    await (await gameChannel(m.game, 'results'))?.send(ui.resultCard(m));
     const t = await inThread(m, ui.resultCard(m));
     if (t) setTimeout(() => void t.edit({ locked: true, archived: true }).catch(() => {}), 5 * 60_000);
   }));
@@ -482,13 +529,14 @@ export async function startBot() {
     setSetting('lastReport', String(today));
   });
 
-  /** Edits the leaderboard message, only when something changed. */
-  let shown = '';
+  /** Edits the leaderboard messages, only when something changed. */
+  const shown = new Map<string, string>();
   const refreshBoard = safely(async () => {
-    const id = getSetting('msg:leaderboard'), card = ui.leaderboardCard(leaderboard()), now = JSON.stringify(card);
-    if (!id || now === shown) return;
-    await (await (await channel('leaderboard'))?.messages.fetch(id))?.edit(card);
-    shown = now;
+    for (const [key, card] of [['leaderboard', ui.leaderboardCard('chess', leaderboard('chess'))], ['ludo-leaderboard', ui.leaderboardCard('ludo', leaderboard('ludo'))], ['pubg-leaderboard', ui.pubgBoard(pubgTop())]] as const) {
+      const id = getSetting(`msg:${key}`), now = JSON.stringify(card);
+      if (!id || now === shown.get(key)) continue;
+      try { await (await (await channel(key))?.messages.fetch(id))?.edit(card); shown.set(key, now); } catch (e) { console.error(`Could not update ${key}:`, (e as Error).message); }
+    }
   });
 
   client.once(Events.ClientReady, async (c) => {
@@ -501,6 +549,9 @@ export async function startBot() {
       refreshOpen();
       sweep();
       setInterval(sweep, 10 * 60_000);
+      tours.refresh();
+      tours.sweep();
+      setInterval(tours.sweep, 10 * 60_000);
       refreshBoard();
       setInterval(refreshBoard, 2 * 60_000);
     } catch (e) {

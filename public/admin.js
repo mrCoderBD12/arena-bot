@@ -10,7 +10,7 @@ const ago = (ms) => {
 };
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const GAME = { chess: 'Chess', ludo: 'Ludo' };
-const KIND = { deposit: 'Deposit', stake: 'Stake', payout: 'Prize', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff' };
+const KIND = { deposit: 'Deposit', stake: 'Stake', payout: 'Prize', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize' };
 let d, tab = 'overview', timer, page = 0;
 const filter = { q: '', sort: 'balance', days: '1' };
 
@@ -40,7 +40,7 @@ const acts = (...b) => el('div', 'acts', ...b);
 const card = (...kids) => el('div', 'card', ...kids);
 const flush = (...kids) => el('div', 'card flush', ...kids);
 const copy = (text, label = text) => { const b = button(label, async () => { try { await navigator.clipboard.writeText(text); toast('Copied.'); } catch { getSelection().selectAllChildren(b); toast('Selected. Copy it from the menu.'); } }, 'copy'); b.setAttribute('aria-label', `Copy ${text}`); return b; };
-const STATUS = { active: 'good', settled: 'good', paid: 'good', frozen: 'bad', rejected: 'bad', held: 'warn', locked: 'warn', requested: 'warn', waiting: 'warn', review: 'warn', checking: 'warn' };
+const STATUS = { active: 'good', settled: 'good', paid: 'good', frozen: 'bad', rejected: 'bad', held: 'warn', locked: 'warn', requested: 'warn', waiting: 'warn', review: 'warn', checking: 'warn', done: 'good' };
 const status = (s) => tag(s[0].toUpperCase() + s.slice(1), STATUS[s]);
 const list = (rows) => el('dl', 'list', ...rows.map(([k, v]) => el('div', '', el('dt', '', k), el('dd', '', v))));
 const tile = (k, v, note) => el('div', 'tile', el('dt', '', k), el('dd', '', String(v)), note && el('small', '', note));
@@ -113,7 +113,7 @@ const views = {
         tile('Players', c.players, `${c.seen} seen in this period`), tile('Playing now', plural(c.live, 'match', 'matches'), `${c.queued} waiting for an opponent`)),
       el('div', 'cols', chart(), card(el('h2', '', 'In this period'), list([
         ['Chess matches', String(t.chess)], ['Ludo matches', String(t.ludo)], ['Cancelled or refunded', String(t.refunded)], ['Flagged', String(t.flagged)],
-        ['Staked', usd(t.staked)], ['Deposits', usd(t.deposits)], ['Withdrawals paid', usd(t.withdrawals)], ['Added by staff', usd(t.adjusted)]]))),
+        ['Staked', usd(t.staked)], ['Deposits', usd(t.deposits)], ['Withdrawals paid', usd(t.withdrawals)], ['PUBG entry fees', usd(t.entries)], ['PUBG prizes', usd(t.prizes)], ['Added by staff', usd(t.adjusted)]]))),
       flush(el('h2', '', 'Admin log'), table(['When', 'Admin', 'Action'], d.log.slice(0, 12).map((l) => [when(l.at), l.name ?? l.user_id, l.action]), 'Nothing yet.')),
       t.problems.length ? null : el('p', 'good', 'Ledger check passed: every cent is accounted for.'),
     ];
@@ -159,6 +159,12 @@ const views = {
     two(`${GAME[m.game]} ${m.id}`, when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), num(m.stake ? usd(m.stake) : 'Free'), m.risk ? two(status(m.status), `Risk ${m.risk}`) : status(m.status),
     m.status === 'waiting' || m.status === 'active' ? acts(act('Cancel match', 'cancel', m.id, { text: 'Stop this match and refund both players?', danger: true })) : '',
   ]), filter.q ? 'No match fits that search.' : 'No matches yet.'))],
+  pubg: () => [flush(table(['Tournament', 'Starts', ['Joined', 'right'], ['Entry', 'right'], ['Prizes', 'right'], 'Status', ''], d.tournaments.map((t) => [
+    two(t.title, `#${t.id}, ${t.mode}, ${t.map}`), when(t.starts_at), two(num(`${t.joined} of ${t.slots}`), `minimum ${t.min}`), num(t.fee ? usd(t.fee) : 'Free'),
+    t.status === 'done' ? num(usd(t.paid ?? 0)) : two(num(JSON.parse(t.prizes).map(usd).join(', ') || 'Kills only'), t.kill_prize ? `${usd(t.kill_prize)} per kill` : ''),
+    t.reason ? two(status(t.status), t.reason) : status(t.status),
+    ['open', 'closed', 'review'].includes(t.status) ? acts(act('Cancel', 'cancel-tournament', t.id, { text: `Cancel ${t.title} and return every entry fee?`, danger: true })) : '',
+  ]), 'No tournaments yet. Create one in Discord with /tournament.'))],
   database() {
     const link = (href, label) => { const a = el('a', 'button', label); a.href = href; a.download = ''; return a; };
     const clear = act('Clear database', 'clear', '', { text: 'This removes all players, balances, matches and history.', danger: true, fields: [{ label: 'Type CLEAR to confirm', pattern: 'CLEAR' }] });
@@ -205,7 +211,7 @@ $('drawer').onclick = (e) => { if (e.target === $('drawer')) $('drawer').close()
 
 /* ---------- frame ---------- */
 
-const TABS = { overview: 'Overview', players: 'Players', matches: 'Matches', review: 'Review', deposits: 'Deposits', withdrawals: 'Withdrawals', database: 'Database' };
+const TABS = { overview: 'Overview', players: 'Players', matches: 'Matches', pubg: 'PUBG', review: 'Review', deposits: 'Deposits', withdrawals: 'Withdrawals', database: 'Database' };
 let typing;
 function tools() {
   const pick = (key, label, options) => {

@@ -63,7 +63,8 @@ export function audit(): string[] {
       COALESCE((SELECT SUM(amount) FROM transfers WHERE dst = a.id), 0) - COALESCE((SELECT SUM(amount) FROM transfers WHERE src = a.id), 0)`).all() as { id: string }[];
   for (const b of bad) problems.push(`account ${b.id} does not match its transfers`);
   const open = (db.prepare(`SELECT COALESCE(SUM(stake * 2), 0) s FROM matches WHERE status IN ('waiting','active','held')`).get() as { s: number }).s
-    + (db.prepare(`SELECT COALESCE(SUM(amount), 0) s FROM withdrawals WHERE status = 'requested'`).get() as { s: number }).s;
-  if (balance('escrow') !== open) problems.push(`escrow holds ${balance('escrow')}, open matches and withdrawals need ${open}`);
+    + (db.prepare(`SELECT COALESCE(SUM(amount), 0) s FROM withdrawals WHERE status = 'requested'`).get() as { s: number }).s
+    + (db.prepare(`SELECT COALESCE(SUM(t.fee), 0) s FROM entries e JOIN tournaments t ON t.id = e.tournament_id WHERE e.status = 'in' AND t.status IN ('open','closed','review')`).get() as { s: number }).s;
+  if (balance('escrow') !== open) problems.push(`escrow holds ${balance('escrow')}, open matches, tournaments and withdrawals need ${open}`);
   return problems;
 }

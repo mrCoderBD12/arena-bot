@@ -7,6 +7,7 @@ const { audit } = await import('./ledger.ts');
 const { startInvoices } = await import('./invoices.ts');
 const { processRecoveries } = await import('./recovery.ts');
 const { resumeClocks, tick } = await import('./matches.ts');
+const { processTournaments } = await import('./tournaments.ts');
 const { startWeb } = await import('./web/server.ts');
 const { startBot } = await import('./discord/bot.ts');
 
@@ -22,6 +23,7 @@ await startWeb();
 console.log(`Website on port ${config.port}, public address ${config.publicUrl}`);
 await startBot();
 setInterval(tick, 500);
+setInterval(processTournaments, 10_000);
 setInterval(processRecoveries, 30_000);
 void startInvoices();
 if (config.ltcAddress) console.log(`Deposits go to ${config.ltcAddress} (${config.network})`);

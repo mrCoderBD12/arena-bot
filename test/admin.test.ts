@@ -129,7 +129,7 @@ test('player table, notes, hand-made balance changes, safekey issue and CSV', as
   assert.ok(csv.includes(`"'=HYPERLINK(""x"")"`), 'names cannot run as formulas');
   assert.ok(csv.includes(`"=""${id}"""`)); assert.ok(!csv.includes(key.replaceAll('-', '')) && !csv.includes(key));
   assert.equal(daily(14).length, 14);
-  assert.ok(leaderboard().every((p) => p.wins > 0));
+  assert.ok([...leaderboard('chess'), ...leaderboard('ludo')].every((p) => p.wins > 0));
   assert.equal(A.dashboard(1, 'mallory').players.rows[0]!.user_id, id);
   assert.equal(A.dashboard(1, '%').players.total, 0, 'search text is not a pattern');
   for (const s of ['user', 'joined', 'seen', 'wins', 'deposited', 'flagged', 'x; DROP TABLE users']) A.dashboard(1, '', s, 1);
@@ -138,13 +138,13 @@ test('player table, notes, hand-made balance changes, safekey issue and CSV', as
 test('every Discord button has an emoji and no custom ID repeats in a panel', async () => {
   const ui = await import('../src/discord/ui.ts');
   const { NAMES } = await import('../src/discord/bot.ts');
-  for (const p of [ui.lobbyPanel(), ui.walletPanel(), ui.rules(), ui.keyReply('A'), ui.adminReply('A')]) {
+  for (const p of [ui.lobbyPanel('chess'), ui.lobbyPanel('ludo'), ui.walletPanel(), ui.rules(), ui.keyReply('A'), ui.adminReply('A')]) {
     const b = p.components.flatMap((r) => { assert.ok(r.components.length <= 5); return r.toJSON().components as any[]; });
     for (const x of b) assert.ok(x.emoji?.name, x.label);
     const ids = b.map((x) => x.custom_id).filter(Boolean); assert.equal(new Set(ids).size, ids.length);
   }
   const { player: row } = await import('../src/report.ts');
   const id = (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id;
-  for (const c of [ui.howTo(), ui.waitingCard([{ game: 'ludo', stake: 0, n: 2 }]), ui.waitingCard([]), ui.profileCard(row(id)!), ui.leaderboardCard([row(id)!])]) for (const e of c.embeds) e.toJSON();
-  assert.equal(Object.keys(NAMES).length, 13);
+  for (const c of [ui.howTo(), ui.waitingCard([{ game: 'ludo', stake: 0, n: 2 }]), ui.waitingCard([]), ui.profileCard(row(id)!), ui.howTo('chess'), ui.leaderboardCard('ludo', [{ user_id: id, wins: 1, losses: 0 }]), ui.pubgBoard([{ user_id: id, wins: 1, kills: 2, prize: 3 }])]) for (const e of c.embeds) e.toJSON();
+  assert.equal(new Set(Object.values(NAMES)).size, Object.keys(NAMES).length);
 });
