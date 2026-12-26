@@ -97,7 +97,7 @@ export function login(key: string, ip: string, device: string): { token: string;
     if (!m || (m.status !== 'waiting' && m.status !== 'active')) throw new UserError('This key is wrong, already used, or expired. Get a new one in Discord.');
     const token = randomBytes(32).toString('base64url');
     db.prepare('DELETE FROM sessions WHERE (match_id = ? AND seat = ?) OR expires_at < ?').run(m.id, row.seat, Date.now());
-    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(sha256(token), m.id, row.seat, Date.now() + 6 * 3_600_000);
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run(sha256(token), m.id, row.seat, Date.now() + config.matchDays * 86_400_000);
     db.prepare('INSERT INTO logins VALUES (?, ?, ?, ?, ?)').run(m.id, row.seat === 0 ? m.p0 : m.p1, sha256(config.ipSalt + ip), device, Date.now());
     return { token, matchId: m.id, seat: row.seat };
   })();
@@ -273,6 +273,18 @@ export function tick(now = Date.now()) {
   }
 }
 
+/**
+ * Removes the page of matches that ended some days ago: every move, the final position and the logins to it.
+ * The result line stays, because balances, statistics and fraud checks are based on it. Discord threads are removed by the bot.
+ */
+export function purgeMatches(now = Date.now()): number {
+  const old = `SELECT id FROM matches WHERE status IN ('settled','refunded') AND ended_at < ${Math.floor(now - config.matchDays * 86_400_000)}`;
+  return db.transaction(() => {
+    for (const t of ['moves', 'sessions', 'match_keys']) db.prepare(`DELETE FROM ${t} WHERE match_id IN (${old})`).run();
+    return db.prepare(`UPDATE matches SET state = NULL WHERE state IS NOT NULL AND id IN (${old})`).run().changes;
+  })();
+}
+
 /** After a restart, nobody should lose time for the outage. */
 export function resumeClocks() {
   const now = Date.now();
@@ -299,10 +311,10 @@ export function view(matchId: string, seat: Seat) {
     const s = JSON.parse(m.state) as ChessState;
     const c = board(s);
     const mine = !over && chessTurn(s) === seat;
-    const last = c.history({ verbose: true }).at(-1);
+    const plies = c.history({ verbose: true }).map((x) => [x.from, x.to, x.after.split(' ')[0]]); // for looking back at earlier moves
     return { ...base, chess: {
       fen: c.fen(), san: s.moves, turn: chessTurn(s), clocks: s.clocks, turnAt: s.turnAt, drawOffer: s.drawOffer,
-      check: c.inCheck(), last: last ? [last.from, last.to] : null,
+      check: c.inCheck(), plies,
       legal: mine ? c.moves({ verbose: true }).map((x) => ({ from: x.from, to: x.to, promotion: x.promotion })) : [],
     } };
   }

@@ -103,3 +103,24 @@ test('a full 100 player tournament fits in Discord messages', async () => {
   await act('boss', 'button', `t:cancelyes:${x.id}`, {}, true); await until('cancelled', () => card(x.id).includes('Cancelled')); assert.ok(!card(x.id).includes('t:join'));
   bus.removeAllListeners();
 });
+
+test('match pages and threads are deleted after 7 days, results and held matches stay', async () => {
+  const DAY = 86_400_000, play = (stake: number, days: number) => {
+    const [x, y] = [player(), player()]; M.enqueue(x, 'chess', stake); const m = M.enqueue(y, 'chess', stake)!;
+    const t = make({ name: 'thread' }); t.delete = async () => { rooms.delete(t.id); };
+    const token = M.login(M.issueKey(m.id, m.p0), 'ip' + x, 'd' + x).token; M.login(M.issueKey(m.id, m.p1), 'ip' + y, 'd' + y);
+    M.join(m.id, 0, 'a'.repeat(32)); M.join(m.id, 1, 'b'.repeat(32));
+    M.act(m.id, 0, { t: 'move', from: 'e2', to: 'e4' }); M.act(m.id, 1, { t: 'resign' });
+    db.prepare(`UPDATE matches SET ended_at = ?, thread_id = ?, status = CASE WHEN ? = 99 THEN 'held' ELSE status END WHERE id = ?`).run(Date.now() - days * DAY, t.id, days, m.id);
+    return { id: m.id, t: t.id, token };
+  };
+  const old = play(0, 7.1), fresh = play(0, 6.9), held = play(0, 99), left = (id: string) => (db.prepare('SELECT COUNT(*) n FROM moves WHERE match_id = ?').get(id) as any).n;
+  assert.deepEqual((M.view(fresh.id, 0) as any).chess.plies, [['e2', 'e4', 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR']]);
+  assert.ok(M.session(old.token)); assert.equal(M.purgeMatches(), 1); assert.equal(M.purgeMatches(), 0);
+  assert.equal(M.session(old.token), undefined); assert.equal(left(old.id), 0); assert.equal(M.getMatch(old.id)!.winner, 0, 'the result stays');
+  for (const m of [fresh, held]) { assert.ok(M.session(m.token)); assert.equal(left(m.id), 1); assert.ok(M.getMatch(m.id)!.state); }
+  assert.deepEqual(L.audit(), []);
+  const real = globalThis.setInterval; (globalThis as any).setInterval = () => ({ unref() {} });
+  try { client.emit('clientReady', { user: { tag: 'bot' }, guilds: { fetch: async () => ({ name: 'g', commands: { set: async () => {} } }) } }); await until('thread deleted', () => !rooms.has(old.t)); await sleep(50); } finally { globalThis.setInterval = real; }
+  assert.equal(M.getMatch(old.id)!.thread_id, null); assert.ok(rooms.has(fresh.t) && rooms.has(held.t));
+});

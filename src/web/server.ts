@@ -55,7 +55,7 @@ export function startWeb(port = config.port) {
       const s = login(key, ip, device);
       kick(s.matchId, s.seat);
       const opts = { httpOnly: true, sameSite: 'strict' as const, secure, path: '/' };
-      res.cookie('sid', s.token, { ...opts, maxAge: 6 * 3_600_000 });
+      res.cookie('sid', s.token, { ...opts, maxAge: config.matchDays * 86_400_000 });
       res.cookie('did', device, { ...opts, maxAge: 365 * 86_400_000 });
       res.json({ ok: true });
     } catch (e) {

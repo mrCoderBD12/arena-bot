@@ -41,6 +41,7 @@ export const config = {
   chessMinutes: num('CHESS_MINUTES', 5, 1, 60),
   chessIncrement: num('CHESS_INCREMENT_SECONDS', 3, 0, 60),
   ludoTurnSeconds: num('LUDO_TURN_SECONDS', 25, 5, 120),
+  matchDays: num('MATCH_DAYS', 7, 1, 365), // match pages and threads are deleted this long after the end
   joinMinutes: num('JOIN_MINUTES', 10, 1, 60),
 
   /** Payouts whose risk score reaches this are held until staff decide. */

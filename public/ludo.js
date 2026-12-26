@@ -149,6 +149,18 @@ export function play(kind) {
     o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len);
   };
   if (kind === 'dice') for (let i = 0; i < 6; i++) note(170 + Math.random() * 160, i * .1, .05, .09, 'square');
+  // Wood on wood: a short burst of filtered noise.
+  const knock = (start, freq, vol, len = .07) => {
+    const n = Math.floor(audio.sampleRate * len), buf = audio.createBuffer(1, n, audio.sampleRate), d = buf.getChannelData(0), t = audio.currentTime + start;
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 4;
+    const src = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain();
+    src.buffer = buf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 1.2; g.gain.value = vol;
+    src.connect(f).connect(g).connect(audio.destination); src.start(t);
+  };
+  if (kind === 'move') knock(0, 900, 1.1);
+  if (kind === 'take') { knock(0, 1500, 1.2); knock(.045, 700, 1.3); }
+  if (kind === 'check') { knock(0, 1100, 1.1); note(880, .03, .16, .08); }
+  if (kind === 'end') [392, 523, 659].forEach((f, i) => note(f, i * .12, .3, .1));
   if (kind === 'step') note(520, 0, .07, .12);
   if (kind === 'hit') { note(300, 0, .16, .16); note(150, .1, .28, .16); }
   if (kind === 'home') [523, 659, 784].forEach((f, i) => note(f, i * .1, .22, .13));

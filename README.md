@@ -42,6 +42,10 @@ In production, put the site behind HTTPS (Caddy or nginx), set `TRUST_PROXY=1`, 
 - Settings: `STAKES_USD`, `MIN_DEPOSIT_USD`, `MIN_WITHDRAW_USD`, `INVOICE_MINUTES`. The older `STAKES`, `MIN_DEPOSIT`, `MIN_WITHDRAW` and `LTC_XPUB` are no longer used.
 - Every movement is double-entry. The daily report and each start check the whole ledger.
 
+## Match pages
+
+Players can reopen a finished match in the same browser and step through its moves. Seven days after it ends (`MATCH_DAYS`), its page, its moves and its private Discord thread are deleted. The result, stake and payout stay, because balances, leaderboards and fraud checks need them. Matches on hold are kept until staff decide.
+
 ## PUBG tournaments
 
 PUBG runs outside this website, so staff host the room and enter the result.

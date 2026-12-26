@@ -505,6 +505,13 @@ export async function startBot() {
         db.prepare(`UPDATE ${table} SET channel = NULL WHERE id = ?`).run(r.id);
       }
   });
+  /** Match threads are deleted some days after the match. Held matches keep theirs until staff decide. */
+  const sweepThreads = safely(async () => {
+    for (const m of db.prepare(`SELECT id, thread_id FROM matches WHERE thread_id IS NOT NULL AND status IN ('settled','refunded') AND ended_at < ? LIMIT 25`).all(Date.now() - config.matchDays * DAY) as { id: string; thread_id: string }[]) {
+      try { await (await client.channels.fetch(m.thread_id))?.delete(); } catch (e) { if ((e as { code?: number }).code !== 10003) { console.error('Could not delete a match thread:', (e as Error).message); continue; } } // 10003: already gone
+      db.prepare('UPDATE matches SET thread_id = NULL WHERE id = ?').run(m.id);
+    }
+  });
   bus.on('recovery', safely(async (r) => {
     const text = {
       pending: `<@${r.newId}> is recovering <@${r.oldId}> with its safekey.`,
@@ -549,6 +556,8 @@ export async function startBot() {
       refreshOpen();
       sweep();
       setInterval(sweep, 10 * 60_000);
+      sweepThreads();
+      setInterval(sweepThreads, 10 * 60_000);
       tours.refresh();
       tours.sweep();
       setInterval(tours.sweep, 10 * 60_000);
