@@ -66,6 +66,8 @@ bash update.sh
 
 This backs up the database, downloads the newest code, installs it, and runs the bot in the background with pm2, also after a reboot. Use the same command for every later update. See the log with `pm2 logs arena`.
 
+**Server slow or full?** `bash check.sh` shows what uses the processor, memory and storage. It changes nothing. `bash check.sh --clean` removes download caches, system logs over 100 MB, all but the last 5000 lines of bot logs over 10 MB, and backups older than 14 days except the 10 newest. It never touches the database, `.env` or running programs.
+
 After an update, run `/setup` in Discord once to add new channels and refresh buttons and names. It keeps names you changed yourself.
 
 `/setup` also sets the permissions of the bot's own channels, and leaves rules for other roles and channels it did not make alone:

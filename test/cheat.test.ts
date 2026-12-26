@@ -101,3 +101,10 @@ test('Stockfish itself', { skip: !findEngine('') && 'not installed' }, async () 
   e.stop(); assert.equal((await e.analyse('6k1/5ppp/8/8/8/8/8/R6K w - - 0 1', 5_000)).best, 'a1a8', 'starts again by itself'); e.stop();
   await assert.rejects(new Engine('/nowhere/engine').analyse(new Chess().fen(), 10), /stopped/);
 });
+
+test('the engine closes when nobody plays chess, and starts again', { skip: !findEngine('') && 'Stockfish is not installed' }, async () => {
+  const e = new Engine(findEngine('')!, {}, 150), fen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  const first = await e.analyse(fen, 2000); assert.ok(e.running); await e.analyse(fen, 2000);
+  for (let i = 0; i < 100 && e.running; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(e.running, false); assert.deepEqual(await e.analyse(fen, 2000), first); e.stop();
+});
