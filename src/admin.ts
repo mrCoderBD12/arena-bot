@@ -2,10 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { config } from './config.ts';
-import { db, setSetting, getSetting, sha256 } from './db.ts';
+import { db, sha256 } from './db.ts';
 import { adjust, getUser, history, UserError } from './ledger.ts';
 import { flagsOf, newKey, normalise, pretty, type Match } from './matches.ts';
-import { formatLtc, parseLtc } from './money.ts';
+import { formatUsd, parseUsd } from './money.ts';
 import { daily, player, report, type Player } from './report.ts';
 
 /* ---------- access ---------- */
@@ -39,11 +39,11 @@ const SORTS: Record<string, string> = {
 const likeOf = (search: string) => `%${search.replace(/[\\%_]/g, '\\$&')}%`;
 
 function players(search: string, sort: string, page: number) {
-  const where = `(user LIKE @q ESCAPE '\\' OR username LIKE @q ESCAPE '\\' OR user_id = @s OR deposit_address = @s)`;
+  const where = `(user LIKE @q ESCAPE '\\' OR username LIKE @q ESCAPE '\\' OR user_id = @s)`;
   const args = { q: likeOf(search), s: search };
   return {
     rows: db.prepare(`SELECT * FROM players WHERE ${where} ORDER BY ${SORTS[sort] ?? SORTS.balance}, user_id LIMIT ${PAGE} OFFSET @o`).all({ ...args, o: page * PAGE }) as Player[],
-    total: (db.prepare(`SELECT COUNT(*) n FROM (SELECT u.name user, u.username, u.id user_id, u.address deposit_address FROM users u) WHERE ${where}`).get(args) as { n: number }).n,
+    total: (db.prepare(`SELECT COUNT(*) n FROM (SELECT u.name user, u.username, u.id user_id  FROM users u) WHERE ${where}`).get(args) as { n: number }).n,
     page, size: PAGE,
   };
 }
@@ -60,6 +60,8 @@ export function dashboard(days: number, search: string, sort = 'balance', page =
       .get({ t: Date.now() - days * 86_400_000, q: Date.now() - 600_000 }),
     held: held.map((m) => ({ ...publicMatch(m), flags: flagsOf(m.id) })),
     withdrawals: db.prepare(`SELECT w.*, u.name FROM withdrawals w JOIN users u ON u.id = w.user_id ORDER BY w.status = 'requested' DESC, w.id DESC LIMIT 100`).all(),
+    invoices: db.prepare(`SELECT i.*, u.name FROM invoices i JOIN users u ON u.id = i.user_id ORDER BY i.status = 'review' DESC, i.id DESC LIMIT 100`).all(),
+    depositAddress: config.ltcAddress,
     recoveries: db.prepare(`SELECT r.*, o.name old_name, n.name new_name FROM recoveries r JOIN users o ON o.id = r.old_id JOIN users n ON n.id = r.new_id
       ORDER BY r.status IN ('pending','disputed') DESC, r.id DESC LIMIT 50`).all(),
     matches: (db.prepare(`SELECT * FROM (SELECT m.*, ${names} FROM matches m) WHERE id LIKE @q ESCAPE '\\' OR n0 LIKE @q ESCAPE '\\' OR n1 LIKE @q ESCAPE '\\' OR p0 = @s OR p1 = @s
@@ -91,30 +93,30 @@ export function setNote(id: string, note: string) {
   db.prepare('UPDATE users SET note = ? WHERE id = ?').run(note.trim().slice(0, 500), id);
 }
 
-/** Text like "0.05" or "-0.05". Returns what was done, for the log. */
+/** Dollars, like "5" or "-2.50". Returns what was done, for the log. */
 export function adjustBalance(id: string, text: string, reason: string): string {
   const minus = text.trim().startsWith('-');
   let amount: number;
-  try { amount = parseLtc(text.trim().replace(/^[+-]/, '')); } catch (e) { throw new UserError((e as Error).message); }
+  try { amount = parseUsd(text.trim().replace(/^[+-]/, '')); } catch (e) { throw new UserError((e as Error).message); }
   if (!reason.trim()) throw new UserError('Give a reason. It is saved in the admin log.');
   if (getUser(id)?.moved_to) throw new UserError('This account was moved. Change the new account instead.');
   adjust(id, minus ? -amount : amount, randomBytes(8).toString('hex'));
-  return `${minus ? 'removed' : 'added'} ${formatLtc(amount)}: ${reason.trim().slice(0, 200)}`;
+  return `${minus ? 'removed' : 'added'} ${formatUsd(amount)}: ${reason.trim().slice(0, 200)}`;
 }
 
 /** Every player, for Excel or Google Sheets. */
 export function playersCsv(): string {
-  const ltc = (n: number) => (n / 1e8).toFixed(8);
+  const usd = (n: number) => (n / 1e6).toFixed(2);
   const date = (n: number | null) => (n ? new Date(n).toISOString().slice(0, 19).replace('T', ' ') : '');
   const text = (s: string | null) => {
     const v = s ?? '';
     return `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`; // a name must not run as a formula
   };
   const id = (s: string | null) => (s ? `"=""${s}"""` : ''); // spreadsheets round 19-digit numbers
-  const head = 'user,username,user_id,safekey,balance_ltc,deposited_ltc,withdrawn_ltc,staked_ltc,won_ltc,wins,losses,draws,flagged,status,deposit_address,joined_utc,last_seen_utc,note';
+  const head = 'user,username,user_id,safekey,balance_usd,deposited_usd,withdrawn_usd,staked_usd,won_usd,wins,losses,draws,flagged,status,joined_utc,last_seen_utc,note';
   const rows = (db.prepare('SELECT * FROM players ORDER BY balance DESC').all() as Player[]).map((p) => [
-    text(p.user), text(p.username), id(p.user_id), text(p.safekey), ...[p.balance, p.deposited, p.withdrawn, p.staked, p.won].map(ltc),
-    p.wins, p.losses, p.draws, p.flagged, p.status, text(p.deposit_address), date(p.joined_at), date(p.last_seen), text(p.note)].join(','));
+    text(p.user), text(p.username), id(p.user_id), text(p.safekey), ...[p.balance, p.deposited, p.withdrawn, p.staked, p.won].map(usd),
+    p.wins, p.losses, p.draws, p.flagged, p.status, date(p.joined_at), date(p.last_seen), text(p.note)].join(','));
   return `\ufeff${[head, ...rows].join('\r\n')}\r\n`;
 }
 
@@ -131,9 +133,9 @@ export function clearBlockers(): string[] {
   const open = n(`SELECT COUNT(*) n FROM matches WHERE status IN ('waiting','active','held')`);
   if (open) out.push(`${open} open or held matches`);
   if (config.network === 'mainnet') {
-    if (n('SELECT COALESCE(SUM(a.balance), 0) n FROM accounts a JOIN users u ON u.id = a.id')) out.push('players still have real LTC balances');
+    if (n('SELECT COALESCE(SUM(a.balance), 0) n FROM accounts a JOIN users u ON u.id = a.id')) out.push('players still have real balances');
     if (n(`SELECT COUNT(*) n FROM withdrawals WHERE status = 'requested'`)) out.push('unpaid withdrawals');
-    if (n(`SELECT COUNT(*) n FROM deposits WHERE status = 'pending'`)) out.push('deposits waiting for confirmation');
+    if (n(`SELECT COUNT(*) n FROM invoices WHERE status IN ('open','checking','review')`)) out.push('unfinished deposits');
   }
   return out;
 }
@@ -146,11 +148,9 @@ export function clearDatabase(admin: string): string {
   const file = join(base, 'backups', `arena-${new Date().toISOString().replace(/[:.]/g, '-')}.db`);
   backupTo(file);
   db.transaction(() => {
-    const next = (db.prepare('SELECT COALESCE(MAX(addr_index), -1) + 1 AS n FROM users').get() as { n: number }).n;
-    setSetting('nextAddress', String(Math.max(next, Number(getSetting('nextAddress') ?? 0))));
     // Bans outlive a clear. Accounts closed by a recovery are not bans.
     const frozen = db.prepare('SELECT id, name, username, note, created_at FROM users WHERE frozen = 1 AND moved_to IS NULL').all() as { id: string; name: string }[];
-    for (const t of ['flags', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
+    for (const t of ['flags', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'invoices', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
       db.prepare(`DELETE FROM ${t}`).run();
     db.prepare('UPDATE users SET moved_to = NULL').run();
     db.prepare('DELETE FROM users').run();

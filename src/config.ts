@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { parseLtc } from './money.ts';
+import { isValidAddress } from './ltc/address.ts';
+import { parseUsd } from './money.ts';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 
@@ -23,14 +24,17 @@ export const config = {
   dbPath: env('DB_PATH', 'arena.db'),
 
   network: network as 'testnet' | 'mainnet',
-  ltcXpub: env('LTC_XPUB'),
+  /** Every deposit goes to this one address. The bot never has its private key. */
+  ltcAddress: env('LTC_ADDRESS'),
   explorerUrl: env('LTC_EXPLORER_API', network === 'mainnet' ? 'https://litecoinspace.org/api' : 'https://litecoinspace.org/testnet/api').replace(/\/$/, ''),
   confirmations: num('LTC_CONFIRMATIONS', 6, 1, 100),
-  minDeposit: parseLtc(env('MIN_DEPOSIT', '0.01')),
-  minWithdraw: parseLtc(env('MIN_WITHDRAW', '0.02')),
+  /** How long the LTC amount of a deposit stays valid. */
+  invoiceMinutes: num('INVOICE_MINUTES', 60, 10, 1440),
+  minDeposit: parseUsd(env('MIN_DEPOSIT_USD', '1')),
+  minWithdraw: parseUsd(env('MIN_WITHDRAW_USD', '5')),
 
-  /** Stake tiers in litoshi. 0 is a free practice match. */
-  stakes: env('STAKES', '0,0.01,0.05,0.1,0.5').split(',').map((s) => (s.trim() === '0' ? 0 : parseLtc(s.trim()))),
+  /** Stake tiers in dollars. 0 is a free practice match. */
+  stakes: env('STAKES_USD', '0,1,5,10,25').split(',').map((s) => (s.trim() === '0' ? 0 : parseUsd(s.trim()))),
   /** Fee in basis points: 5% = 500. Taken from the pot of a won match, never from a draw. */
   feeBps: Math.round(num('FEE_PERCENT', 5, 0, 50) * 100),
 
@@ -46,3 +50,4 @@ export const config = {
   /** Wait before a safekey recovery completes, so the old account can object. */
   recoveryHours: num('RECOVERY_HOURS', 24, 0, 720),
 };
+if (config.ltcAddress && !isValidAddress(config.ltcAddress, config.network)) throw new Error(`LTC_ADDRESS is not a Litecoin ${config.network} address. Set it with: npm run address -- YOUR_ADDRESS`);

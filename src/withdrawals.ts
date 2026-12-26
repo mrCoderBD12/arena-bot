@@ -3,22 +3,24 @@ import { config } from './config.ts';
 import { db } from './db.ts';
 import { withdrawalNotes } from './fraud.ts';
 import { getUser, isLocked, transfer, UserError } from './ledger.ts';
-import { isValidAddress } from './ltc/address.ts';
-import { formatLtc } from './money.ts';
+import { addressScript } from './ltc/address.ts';
+import { formatUsd, usdToLtc } from './money.ts';
 
-export interface Withdrawal { id: number; user_id: string; address: string; amount: number; status: string; txid: string | null }
+export interface Withdrawal { id: number; user_id: string; address: string; /** Dollars. */ amount: number; /** What staff send. */ ltc: number; status: string; txid: string | null; channel: string | null; message: string | null; at: number; closed_at: number | null }
 export const getWithdrawal = (id: number) => db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(id) as Withdrawal | undefined;
 
 /** Reserves the money at once. Staff pay it from their own wallet, so this server holds no private key. */
-export function requestWithdrawal(user: string, address: string, amount: number): number {
+export function requestWithdrawal(user: string, address: string, amount: number, price: number): number {
   address = address.trim();
   if (getUser(user)?.frozen) throw new UserError('Your account is frozen. Contact staff.');
   if (isLocked(user)) throw new UserError('This account is being recovered. Open Safekey in the wallet channel.');
-  if (amount < config.minWithdraw) throw new UserError(`The minimum withdrawal is ${formatLtc(config.minWithdraw)}.`);
-  if (!isValidAddress(address, config.network)) throw new UserError(`That is not a supported Litecoin ${config.network} address.`);
-  if (db.prepare('SELECT 1 FROM users WHERE address = ?').get(address)) throw new UserError('That is a deposit address of this arena. Use your own wallet.');
+  if (amount < config.minWithdraw) throw new UserError(`The minimum withdrawal is ${formatUsd(config.minWithdraw)}.`);
+  const script = addressScript(address, config.network);
+  if (!script) throw new UserError(`That is not a supported Litecoin ${config.network} address.`);
+  if ((config.ltcAddress && script === addressScript(config.ltcAddress, config.network)) || db.prepare('SELECT 1 FROM users WHERE address = ?').get(address))
+    throw new UserError('That is a deposit address of this arena. Use your own wallet.');
   const id = db.transaction(() => {
-    const id = Number(db.prepare(`INSERT INTO withdrawals(user_id, address, amount, status, at) VALUES (?, ?, ?, 'requested', ?)`).run(user, address, amount, Date.now()).lastInsertRowid);
+    const id = Number(db.prepare(`INSERT INTO withdrawals(user_id, address, amount, ltc, status, at) VALUES (?, ?, ?, ?, 'requested', ?)`).run(user, address, amount, usdToLtc(amount, price), Date.now()).lastInsertRowid);
     transfer(user, 'escrow', amount, 'withdraw_hold', String(id));
     return id;
   })();
@@ -26,15 +28,18 @@ export function requestWithdrawal(user: string, address: string, amount: number)
   return id;
 }
 
+export const setWithdrawalChannel = (id: number, channel: string, message: string) =>
+  void db.prepare('UPDATE withdrawals SET channel = ?, message = ? WHERE id = ?').run(channel, message, id);
+
 export function closeWithdrawal(id: number, staff: string, txid: string | null): Withdrawal {
   if (txid !== null && !/^[0-9a-f]{64}$/i.test(txid)) throw new UserError('A transaction ID is 64 hex characters.');
   const closed = db.transaction(() => {
     const w = getWithdrawal(id);
     if (!w || w.status !== 'requested') throw new UserError('This withdrawal was already closed.');
-    db.prepare('UPDATE withdrawals SET status = ?, txid = ?, by_staff = ? WHERE id = ?').run(txid ? 'paid' : 'rejected', txid, staff, id);
+    db.prepare('UPDATE withdrawals SET status = ?, txid = ?, by_staff = ?, closed_at = ? WHERE id = ?').run(txid ? 'paid' : 'rejected', txid, staff, Date.now(), id);
     transfer('escrow', txid ? 'external' : w.user_id, w.amount, txid ? 'withdraw' : 'withdraw_return', String(id));
     return getWithdrawal(id)!;
   })();
-  bus.emit('withdrawal:closed', { userId: closed.user_id, amount: closed.amount, txid: closed.txid });
+  bus.emit('withdrawal:closed', { id });
   return closed;
 }

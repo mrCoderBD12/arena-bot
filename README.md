@@ -25,16 +25,20 @@ Open the two printed links in two different browsers. Use `chess` instead of `lu
 2. Create an application at https://discord.com/developers/applications and copy the bot token. No privileged intents are needed.
 3. Invite it with the `bot` and `applications.commands` scopes and these permissions: Manage Channels, Manage Roles, View Channels, Send Messages, Embed Links, Attach Files, Manage Messages, Pin Messages, Manage Threads, Create Private Threads, Send Messages in Threads.
 4. Copy `.env.example` to `.env` and fill in `DISCORD_TOKEN`, `GUILD_ID` and `PUBLIC_URL`.
-5. For deposits, create a native segwit wallet (for example in Electrum-LTC), and put its **public** master key in `LTC_XPUB`. Compare the first deposit address the bot shows with the first receiving address in the wallet before anyone sends money.
+5. For deposits, copy a Litecoin address from a wallet only you control and run `npm run address -- YOUR_ADDRESS`. Do not use an exchange's deposit address. A real address needs `--real` at the end; the bot then starts a new database, so test balances never become real money.
 6. Run `npm start`, then `/setup` in your server. Give the Arena Staff role to your reviewers.
 
 In production, put the site behind HTTPS (Caddy or nginx), set `TRUST_PROXY=1`, run one copy only, and back up the database file.
 
 ## Money
 
-- The server only knows the public key. It can create deposit addresses but cannot spend.
-- Withdrawals reserve the balance and post a card in `#withdrawals`. Staff send the LTC from the wallet, then press **Mark as paid** with the transaction ID.
-- Users who open Deposit but never pay leave unused addresses. Raise your wallet's gap limit so it still finds later deposits.
+- Balances, stakes and prizes are in dollars. Payments are in Litecoin, at the live price (litecoinspace.org, Coinbase and Kraken; real money needs two that agree).
+- **You carry the price risk.** Players are owed dollars while your wallet holds LTC. If LTC falls, the same coins pay out less, so keep a reserve.
+- **Deposit:** the player enters dollars and gets a private channel with an invoice: your address, an exact LTC amount and 60 minutes to pay. They press **I paid** and paste the transaction ID. The bot checks that the payment exists, pays your address, is new, matches the amount and was never used. It is credited after 6 confirmations.
+- Payments to one shared address are public, so anyone could copy a transaction ID. Every invoice therefore has a slightly different amount, and a payment only fits its own invoice. A wrong amount or late payment goes to staff in `#withdrawals` and the panel. Ask for proof from the wallet before crediting it.
+- **Withdraw:** the LTC amount is fixed when the player asks, and a private channel opens. Staff send exactly that amount from the wallet, then press **Mark as paid** with the transaction ID. The server never holds a private key.
+- Payment channels are removed a day after they finish. The records stay in the database.
+- Settings: `STAKES_USD`, `MIN_DEPOSIT_USD`, `MIN_WITHDRAW_USD`, `INVOICE_MINUTES`. The older `STAKES`, `MIN_DEPOSIT`, `MIN_WITHDRAW` and `LTC_XPUB` are no longer used.
 - Every movement is double-entry. The daily report and each start check the whole ledger.
 
 ## Run it all the time, and update it
@@ -53,13 +57,13 @@ The panel's **Players** page lists each user with user ID, safekey, balance, rec
 
 Safekeys are stored as a hash, so the panel shows only the last 4 characters. If a player loses theirs, use **Issue new safekey**: the new key is shown once.
 
-Balance you add by hand is not backed by a deposit. It is handy on testnet. On mainnet you must cover it with your own LTC.
+Balance you add by hand is not backed by a deposit. It is handy on testnet. On mainnet you must cover it with your own money.
 
 ## Admin panel
 
-A server administrator runs `/admin` in Discord to get a one-time link. The panel shows activity, held payouts, withdrawals, recoveries, matches and players. It can pay, refund, cancel, freeze, reset a safekey, download a backup and clear the database. Every action is written to the admin log. Treat downloaded backups as private.
+A server administrator runs `/admin` in Discord to get a one-time link. The panel shows activity, held payouts, deposits, withdrawals, recoveries, matches and players. It can pay, refund, cancel, freeze, reset a safekey, download a backup and clear the database. Every action is written to the admin log. Treat downloaded backups as private.
 
-**Clear database** removes players, balances, matches and history. It saves a copy in `backups/` first, and keeps channel settings, frozen players and the admin log. It refuses while matches are open. On mainnet it also refuses while players have a balance or anything is pending. Payments sent later to old deposit addresses are not credited after a clear. To restore, stop the bot, replace the database file with the backup, delete its `-wal` and `-shm` files, and start again.
+**Clear database** removes players, balances, matches and history. It saves a copy in `backups/` first, and keeps channel settings, frozen players and the admin log. It refuses while matches are open. On mainnet it also refuses while players have a balance or anything is pending. To restore, stop the bot, replace the database file with the backup, delete its `-wal` and `-shm` files, and start again.
 
 ## Safekey
 

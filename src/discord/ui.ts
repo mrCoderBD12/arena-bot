@@ -3,18 +3,20 @@ import {
   TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { config } from '../config.ts';
-import { flagsOf, payout, type Game, type Match } from '../matches.ts';
-import { formatLtc } from '../money.ts';
+import { flagsOf, payout, prize, type Game, type Match } from '../matches.ts';
+import { rivals, type Invoice } from '../invoices.ts';
+import { txUrl } from '../ltc/explorer.ts';
+import { formatLtc, formatUsd, ltcAmount } from '../money.ts';
 import type { Player, report } from '../report.ts';
 import type { Withdrawal } from '../withdrawals.ts';
 
 const GREEN = 0x1f8a5b, AMBER = 0xd9902f, RED = 0xc8443a, SLATE = 0x3d4b5c;
 export const GAME = { chess: 'Chess', ludo: 'Ludo' } as const;
-const btn = (id: string, emoji: string, label: string, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setEmoji(emoji).setLabel(label).setStyle(style);
+export const btn = (id: string, emoji: string, label: string, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setEmoji(emoji).setLabel(label).setStyle(style);
 export const ICON = { chess: '♟️', ludo: '🎲' } as const;
 export const row = (...b: ButtonBuilder[]) => new ActionRowBuilder<ButtonBuilder>().addComponents(b);
 const embed = (color: number, title: string, text: string) => new EmbedBuilder().setColor(color).setTitle(title).setDescription(text);
-const stakeText = (m: Match) => (m.stake ? `${formatLtc(m.stake)} each` : 'Free practice');
+const stakeText = (m: Match) => (m.stake ? `${formatUsd(m.stake)} each` : 'Free practice');
 const winnerId = (m: Match) => (m.winner === 0 ? m.p0 : m.p1);
 const when = (ms: number) => `<t:${Math.floor(ms / 1000)}:R>`;
 
@@ -34,10 +36,10 @@ export const lobbyPanel = () => ({
 });
 
 export const walletPanel = () => ({
-  embeds: [embed(SLATE, '💰  Wallet', `Only you can see the replies.${config.network === 'testnet' ? '\n\n🧪  **Test mode:** only testnet LTC works. Do not send real LTC.' : ''}`)
+  embeds: [embed(SLATE, '💰  Wallet', `Balances are in dollars and payments are in Litecoin. A deposit or withdrawal opens a private channel that only you and staff can see.${config.network === 'testnet' ? '\n\n🧪  **Test mode:** only testnet LTC works. Do not send real LTC.' : ''}`)
     .addFields(
-      { name: '📥  Deposit', value: `From ${formatLtc(config.minDeposit)}\nReady after ${config.confirmations} confirmations`, inline: true },
-      { name: '📤  Withdraw', value: `From ${formatLtc(config.minWithdraw)}\nSent by staff`, inline: true },
+      { name: '📥  Deposit', value: `From ${formatUsd(config.minDeposit)}\nChecked on the blockchain`, inline: true },
+      { name: '📤  Withdraw', value: `From ${formatUsd(config.minWithdraw)}\nSent by staff`, inline: true },
       { name: '🛡️  Safekey', value: 'Gets your balance back if you lose this Discord account', inline: true })],
   components: [
     row(btn('w:deposit', '📥', 'Deposit', ButtonStyle.Success), btn('w:withdraw', '📤', 'Withdraw', ButtonStyle.Primary), btn('w:balance', '💰', 'Balance'), btn('w:history', '🧾', 'History')),
@@ -52,14 +54,14 @@ export const howTo = () => ({ embeds: [embed(GREEN, '📖  How to play', [
 ].join('\n\n'))] });
 
 export const waitingCard = (q: { game: Game; stake: number; n: number }[]) => ({ embeds: [embed(SLATE, '👀  Waiting for an opponent',
-  q.map((x) => `${ICON[x.game]}  **${GAME[x.game]}**  ${x.stake ? formatLtc(x.stake) : 'free practice'}: ${x.n} waiting`).join('\n') || 'Nobody right now. Pick a game and you will be first in line.')] });
+  q.map((x) => `${ICON[x.game]}  **${GAME[x.game]}**  ${x.stake ? formatUsd(x.stake) : 'free practice'}: ${x.n} waiting`).join('\n') || 'Nobody right now. Pick a game and you will be first in line.')] });
 
 export function profileCard(p: Player) {
   const f = (name: string, value: string | number) => ({ name, value: String(value), inline: true });
   const decided = p.wins + p.losses;
   return { embeds: [embed(GREEN, `📊  ${p.user}`, decided ? `Wins **${Math.round((p.wins / decided) * 100)}%** of decided matches` : 'No finished matches yet.')
     .addFields(f('🏆  Won', p.wins), f('💔  Lost', p.losses), f('🤝  Drawn', p.draws),
-      f('💰  Balance', formatLtc(p.balance)), f('🎯  Total staked', formatLtc(p.staked)), f('💸  Prizes won', formatLtc(p.won)),
+      f('💰  Balance', formatUsd(p.balance)), f('🎯  Total staked', formatUsd(p.staked)), f('💸  Prizes won', formatUsd(p.won)),
       f('🛡️  Safekey', p.safekey ? 'Saved' : 'Not set'), ...(p.joined_at ? [f('📅  Joined', `<t:${Math.floor(p.joined_at / 1000)}:D>`)] : []))] };
 }
 
@@ -83,7 +85,7 @@ export const stakePicker = (game: Game) => ({
   content: `${ICON[game]}  **${GAME[game]}**: choose a stake.`,
   components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
     new StringSelectMenuBuilder().setCustomId(`stake:${game}`).setPlaceholder('Stake per player')
-      .addOptions(config.stakes.slice(0, 25).map((s) => ({ label: s ? formatLtc(s) : 'Free practice', value: String(s), emoji: s ? '🪙' : '🆓', description: s ? `Winner gets ${formatLtc(s * 2 - Math.floor((s * 2 * config.feeBps) / 10_000))}` : 'No money involved' }))))],
+      .addOptions(config.stakes.slice(0, 25).map((s) => ({ label: s ? formatUsd(s) : 'Free practice', value: String(s), emoji: s ? '🪙' : '🆓', description: s ? `Winner gets ${formatUsd(prize(s, config.feeBps))}` : 'No money involved' }))))],
 });
 
 export const matchCard = (m: Match) => ({
@@ -91,7 +93,7 @@ export const matchCard = (m: Match) => ({
   embeds: [embed(GREEN, `${ICON[m.game]}  ${GAME[m.game]} match`, `<@${m.p0}> vs <@${m.p1}>`)
     .addFields(
       { name: 'Stake', value: stakeText(m), inline: true },
-      { name: 'Winner gets', value: m.stake ? formatLtc(payout(m)) : 'Bragging rights', inline: true },
+      { name: 'Winner gets', value: m.stake ? formatUsd(payout(m)) : 'Bragging rights', inline: true },
       { name: 'Join before', value: when(m.created_at + config.joinMinutes * 60_000), inline: true },
       { name: 'Fairness hash', value: `\`${m.seed_hash}\`` })
     .setFooter({ text: `Match ${m.id}. Never share your key.` })],
@@ -109,7 +111,7 @@ export function resultCard(m: Match) {
   const money = m.stake === 0 ? 'Free practice'
     : m.status === 'held' ? 'On hold for review'
     : m.status === 'refunded' || m.winner === null ? 'Stakes refunded'
-    : `${formatLtc(payout(m))} paid`;
+    : `${formatUsd(payout(m))} paid`;
   return { embeds: [embed(m.status === 'held' ? AMBER : m.winner === null ? SLATE : GREEN, `${ICON[m.game]}  ${GAME[m.game]} result`, `${line}: ${m.reason}`)
     .addFields(
       { name: 'Players', value: `<@${m.p0}> vs <@${m.p1}>`, inline: true },
@@ -134,15 +136,19 @@ export function fraudCard(m: Match) {
 }
 
 export const withdrawalCard = (w: Withdrawal, notes: string[]) => ({
-  embeds: [embed(notes.length ? AMBER : SLATE, `📤  Withdrawal #${w.id}`, `<@${w.user_id}> wants **${formatLtc(w.amount)}**\n\`\`\`\n${w.address}\n\`\`\``)
+  embeds: [embed(notes.length ? AMBER : SLATE, `📤  Withdrawal #${w.id}`, `<@${w.user_id}> wants **${formatUsd(w.amount)}**\nSend exactly **${formatLtc(w.ltc)}** to:\n\`\`\`\n${w.address}\n\`\`\``)
     .addFields({ name: 'Checks', value: notes.join('\n') || 'Nothing unusual' })],
   components: [row(btn(`wd:paid:${w.id}`, '✅', 'Mark as paid', ButtonStyle.Success), btn(`wd:reject:${w.id}`, '✖️', 'Reject and return', ButtonStyle.Danger))],
 });
 
 const input = (id: string, label: string, placeholder: string, max: number) =>
   new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(placeholder).setMaxLength(max).setStyle(TextInputStyle.Short).setRequired(true));
-export const withdrawModal = () => new ModalBuilder().setCustomId('withdraw').setTitle('Withdraw LTC')
-  .addComponents(input('amount', 'Amount in LTC', '0.05', 20), input('address', 'Your Litecoin address', config.network === 'mainnet' ? 'ltc1...' : 'tltc1...', 100));
+export const withdrawModal = () => new ModalBuilder().setCustomId('withdraw').setTitle('Withdraw')
+  .addComponents(input('amount', 'Amount in dollars', '10', 12), input('address', 'Your Litecoin address', config.network === 'mainnet' ? 'ltc1...' : 'tltc1...', 100));
+export const depositModal = () => new ModalBuilder().setCustomId('deposit').setTitle('Deposit')
+  .addComponents(input('amount', 'Amount in dollars', '10', 12));
+export const txidModal = (id: number) => new ModalBuilder().setCustomId(`txid:${id}`).setTitle('Submit your payment')
+  .addComponents(input('txid', 'Transaction ID (TXID)', '64 letters and numbers, from your wallet', 200));
 export const recoverModal = () => new ModalBuilder().setCustomId('recover').setTitle('Recover a lost account')
   .addComponents(input('key', 'Safekey of your old account', 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX', 40));
 export const replaceKeyModal = () => new ModalBuilder().setCustomId('replacekey').setTitle('Replace your safekey')
@@ -162,11 +168,65 @@ export const paidModal = (id: string) => new ModalBuilder().setCustomId(`paid:${
 
 export function reportCard(title: string, r: ReturnType<typeof report>) {
   const f = (name: string, value: string | number) => ({ name, value: String(value), inline: true });
-  return { embeds: [embed(r.problems.length ? RED : SLATE, `📈  ${title}`, r.problems.length ? `**Ledger check failed:**\n${r.problems.join('\n')}` : 'Ledger check passed: every litoshi is accounted for.')
+  return { embeds: [embed(r.problems.length ? RED : SLATE, `📈  ${title}`, r.problems.length ? `**Ledger check failed:**\n${r.problems.join('\n')}` : 'Ledger check passed: every cent is accounted for.')
     .addFields(
       f('Chess matches', r.chess), f('Ludo matches', r.ludo), f('Cancelled or refunded', r.refunded),
-      f('Deposits', formatLtc(r.deposits)), f('Withdrawals paid', formatLtc(r.withdrawals)), f('Total staked', formatLtc(r.staked)),
-      f('Fees earned', formatLtc(r.fees)), ...(r.adjusted ? [f('Added by staff', formatLtc(r.adjusted))] : []), f('Flagged matches', r.flagged), f('Waiting for review', r.held),
-      f('Owed to players', formatLtc(r.owed)), f('House balance', formatLtc(r.house)),
+      f('Deposits', formatUsd(r.deposits)), f('Withdrawals paid', formatUsd(r.withdrawals)), f('Total staked', formatUsd(r.staked)),
+      f('Fees earned', formatUsd(r.fees)), ...(r.adjusted ? [f('Added by staff', formatUsd(r.adjusted))] : []), f('Flagged matches', r.flagged), f('Waiting for review', r.held),
+      f('Owed to players', formatUsd(r.owed)), f('House balance', formatUsd(r.house)),
       { name: 'Top winners', value: r.top.map((t, i) => `${i + 1}. <@${t.id}>: ${t.wins}`).join('\n') || 'None' })] };
+}
+
+/* ---------- private payment channels ---------- */
+
+const closeRow = (kind: 'inv' | 'wdr', id: number) => row(btn(`${kind}:close:${id}`, '🗑️', 'Close channel'));
+const link = (label: string, url: string) => new ButtonBuilder().setStyle(ButtonStyle.Link).setEmoji('🔎').setLabel(label).setURL(url);
+const TEST = () => (config.network === 'testnet' ? '\n🧪 **Test mode:** send testnet LTC only.' : '');
+
+export function invoiceCard(v: Invoice) {
+  const paid = { name: 'Payment', value: `\`${v.txid}\`` };
+  const title = `#${v.id}, ${formatUsd(v.usd)}`;
+  const submit = btn(`inv:submit:${v.id}`, '✅', 'I paid', ButtonStyle.Success);
+  switch (v.status) {
+    case 'open': return {
+      embeds: [embed(AMBER, `📥  Deposit ${title}`, `Send **exactly** this amount. The last digits show us that the payment is yours.${TEST()}`)
+        .addFields(
+          { name: '1️⃣  Amount', value: `\`\`\`\n${ltcAmount(v.ltc)}\n\`\`\`LTC. If your wallet or exchange takes a fee, add it on top.` },
+          { name: '2️⃣  Litecoin address', value: `\`\`\`\n${v.address}\n\`\`\`` },
+          { name: '3️⃣  Press "I paid"', value: 'Then paste the transaction ID from your wallet.' },
+          { name: 'Pay before', value: when(v.expires_at), inline: true }, { name: 'Rate', value: `1 LTC = ${formatUsd(Math.round(v.price / 10_000) * 10_000)}`, inline: true })
+        .setImage('attachment://pay.png')],
+      components: [row(submit, btn(`inv:amount:${v.id}`, '🔢', 'Copy amount'), btn(`inv:address:${v.id}`, '📋', 'Copy address'), btn(`inv:cancel:${v.id}`, '✖️', 'Cancel', ButtonStyle.Danger))],
+    };
+    case 'checking': return { embeds: [embed(AMBER, `⏳  Deposit ${title}`, `Payment found. ${formatUsd(v.credit!)} is added by itself after ${config.confirmations} confirmations, usually within ${Math.ceil(config.confirmations * 2.5 / 5) * 5 + 5} minutes. You can leave this channel.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
+    case 'review': return { embeds: [embed(AMBER, `🛡️  Deposit ${title}`, `${v.reason === 'late' ? 'This payment came after the invoice ended.' : `You sent ${formatLtc(v.received!)}, but this invoice asked for ${formatLtc(v.ltc)}.`} Staff will check it. Please post a screenshot from your wallet that shows the payment.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
+    case 'paid': return { embeds: [embed(GREEN, `✅  Deposit ${title}`, `**${formatUsd(v.credit!)} was added to your balance.**`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)), btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
+    case 'rejected': return { embeds: [embed(RED, `✖️  Deposit ${title}`, v.reason === 'gone' ? 'This payment disappeared from the network before it was confirmed, so nothing was added.' : 'Staff did not accept this payment.')], components: [closeRow('inv', v.id)] };
+    case 'expired': return { embeds: [embed(SLATE, `⌛  Deposit ${title}`, '**Time is up. Do not pay this invoice now.** Close it and make a new deposit.\nIf you already paid, press "I paid".')], components: [row(submit, btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
+    case 'cancelled': return { embeds: [embed(SLATE, `✖️  Deposit ${title}`, 'Cancelled.')], components: [closeRow('inv', v.id)] };
+  }
+}
+
+/** For staff, when a payment does not match its invoice. */
+export function reviewCard(v: Invoice) {
+  const others = rivals(v);
+  return {
+    embeds: [embed(others.length ? RED : AMBER, `📥  Deposit #${v.id} needs a decision`, [
+      `<@${v.user_id}>${v.channel ? ` in <#${v.channel}>` : ''}`,
+      v.reason === 'late' ? '**Paid too late.** The value uses the price when it was submitted.' : '**Wrong amount.** Anyone can copy a payment from the blockchain, so ask for proof from the wallet before you credit it.',
+      ...(others.length ? [`⚠️ Also claimed by ${others.map((o) => `<@${o}>`).join(', ')}`] : []),
+    ].join('\n')).addFields(
+      { name: 'Asked for', value: `${formatLtc(v.ltc)}\n${formatUsd(v.usd)}`, inline: true }, { name: 'Received', value: `${formatLtc(v.received!)}\n${formatUsd(v.credit!)}`, inline: true },
+      { name: 'Payment', value: `\`${v.txid}\`` })],
+    components: [row(btn(`inv:credit:${v.id}`, '✅', `Credit ${formatUsd(v.credit!)}`, ButtonStyle.Success), btn(`inv:reject:${v.id}`, '✖️', 'Reject', ButtonStyle.Danger), link('View payment', txUrl(v.txid!)))],
+    allowedMentions: { parse: [] },
+  };
+}
+
+export function withdrawalStatus(w: Withdrawal) {
+  const to = { name: 'To', value: `\`\`\`\n${w.address}\n\`\`\`` };
+  const title = `#${w.id}, ${formatUsd(w.amount)}`;
+  if (w.status === 'requested') return { embeds: [embed(AMBER, `📤  Withdrawal ${title}`, `Staff will send **${formatLtc(w.ltc)}**. This channel updates when it is paid.\nCheck the address now. If it is wrong, write here before staff pay.`).addFields(to)], components: [] };
+  if (w.status === 'paid') return { embeds: [embed(GREEN, `✅  Withdrawal ${title}`, `**${formatLtc(w.ltc)} was sent.**`).addFields(to, { name: 'Payment', value: `\`${w.txid}\`` })], components: [row(link('View payment', txUrl(w.txid!)), btn(`wdr:close:${w.id}`, '🗑️', 'Close channel'))] };
+  return { embeds: [embed(RED, `✖️  Withdrawal ${title}`, `Staff rejected this. ${formatUsd(w.amount)} is back in your balance.`)], components: [closeRow('wdr', w.id)] };
 }

@@ -16,7 +16,7 @@ export function daily(days: number) {
 export interface Player {
   user: string; username: string | null; user_id: string; safekey: string | null; safekey_at: number | null; balance: number;
   deposited: number; withdrawn: number; staked: number; won: number; wins: number; losses: number; draws: number; flagged: number;
-  deposit_address: string | null; status: string; moved_to: string | null; note: string; joined_at: number | null; last_seen: number | null;
+  status: string; moved_to: string | null; note: string; joined_at: number | null; last_seen: number | null;
 }
 export const player = (id: string) => db.prepare('SELECT * FROM players WHERE user_id = ?').get(id) as Player | undefined;
 export const leaderboard = (limit = 10) =>

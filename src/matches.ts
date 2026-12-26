@@ -1,3 +1,4 @@
+import { CENT } from './money.ts';
 import { randomBytes, randomInt } from 'node:crypto';
 import { bus } from './bus.ts';
 import { config } from './config.ts';
@@ -20,7 +21,9 @@ export interface Match {
 export const getMatch = (id: string) => db.prepare('SELECT * FROM matches WHERE id = ?').get(id) as Match | undefined;
 const must = (id: string) => { const m = getMatch(id); if (!m) throw new UserError('Match not found.'); return m; };
 export const flagsOf = (id: string) => db.prepare('SELECT code, score, detail FROM flags WHERE match_id = ?').all(id) as Flag[];
-export const payout = (m: Match) => m.stake * 2 - Math.floor((m.stake * 2 * m.fee_bps) / 10_000);
+/** What the winner gets. The fee is rounded down to a whole cent. */
+export const prize = (stake: number, feeBps: number) => stake * 2 - Math.floor((stake * 2 * feeBps) / 10_000 / CENT) * CENT;
+export const payout = (m: Match) => prize(m.stake, m.fee_bps);
 export const openMatchOf = (user: string) =>
   db.prepare(`SELECT * FROM matches WHERE status IN ('waiting','active') AND (p0 = ? OR p1 = ?)`).get(user, user) as Match | undefined;
 export const seatOf = (m: Match, user: string): Seat | null => (m.p0 === user ? 0 : m.p1 === user ? 1 : null);

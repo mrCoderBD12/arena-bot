@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-Object.assign(process.env, { DB_PATH: ':memory:', LTC_NETWORK: 'testnet', STAKES: '0,0.01,0.05', FEE_PERCENT: '5', LTC_CONFIRMATIONS: '6', MIN_DEPOSIT: '0.01' });
+Object.assign(process.env, { DB_PATH: ':memory:', LTC_NETWORK: 'testnet', STAKES_USD: '0,1,5', FEE_PERCENT: '5', LTC_CONFIRMATIONS: '6' });
 const { db } = await import('../src/db.ts');
 const L = await import('../src/ledger.ts');
 const M = await import('../src/matches.ts');
 const ludo = await import('../src/games/ludo.ts');
-const { parseLtc, formatLtc } = await import('../src/money.ts');
+const { parseUsd, formatUsd, usdToLtc, ltcToUsd, ltcAmount } = await import('../src/money.ts');
 const A = await import('../src/ltc/address.ts');
-const { applyTransactions } = await import('../src/ltc/watcher.ts');
 const W = await import('../src/withdrawals.ts');
 const { bech32 } = await import('@scure/base');
 const { startWeb } = await import('../src/web/server.ts');
@@ -33,10 +32,11 @@ const mv = (id: string, seat: 0 | 1, m: string) => M.act(id, seat, { t: 'move', 
 test.afterEach(() => assert.deepEqual(L.audit(), []));
 
 test('money parsing is exact', () => {
-  assert.equal(parseLtc('0.1'), 10_000_000);
-  assert.equal(parseLtc('1.00000001'), 100_000_001);
-  assert.equal(formatLtc(100_000_001), '1.00000001 LTC');
-  for (const bad of ['0', '-1', '1e3', '0.000000001', 'abc', '']) assert.throws(() => parseLtc(bad));
+  assert.equal(parseUsd('0.1'), 100_000); assert.equal(parseUsd(' $12.50 '), 12_500_000);
+  for (const bad of ['', '0', '-1', '1e3', '1.234', 'abc', '1,5', '0x10', '99999999']) assert.throws(() => parseUsd(bad), bad);
+  assert.equal(formatUsd(1_234_500_000), '$1,234.50'); assert.equal(formatUsd(-50_000), '-$0.05');
+  assert.equal(usdToLtc(10_000_000, 80_000_000), 12_500_000); assert.equal(ltcAmount(12_500_007), '0.12500007');
+  assert.equal(ltcToUsd(12_500_007, 80_000_000), 10_000_000, 'whole cents');
 });
 
 test('transfers cannot repeat or overdraw', () => {
@@ -176,39 +176,25 @@ test('fraud: win trading between two accounts is held', () => {
   assert.equal(last, 'held');
 });
 
-test('LTC: addresses match the BIP84 test vector', () => {
-  const zpub = 'zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs';
-  const words = (a: string) => bech32.decode(a as `${string}1${string}`).words;
-  const got = A.deriveAddress(A.parseXpub(zpub, 'mainnet'), 0, 'mainnet');
-  assert.ok(got.startsWith('ltc1q'));
-  assert.deepEqual(words(got), words('bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu'));
-  assert.ok(A.isValidAddress(got, 'mainnet')); assert.ok(!A.isValidAddress(got, 'testnet'));
-  assert.ok(!A.isValidAddress(got.slice(0, -1) + (got.endsWith('q') ? 'p' : 'q'), 'mainnet'));
-  assert.ok(!A.isValidAddress('bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu', 'mainnet'));
-  assert.throws(() => A.parseXpub('xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi', 'mainnet'), /PRIVATE/);
-});
-
-test('LTC: deposit is credited once, only when confirmed', () => {
-  const u = player(0), addr = 'tltc1qmine';
-  const tx = (txid: string, value: number, height?: number) => ({ txid, vin: [{}], vout: [{ scriptpubkey_address: 'other', value: 999 }, { scriptpubkey_address: addr, value }], status: { confirmed: !!height, block_height: height } });
-  applyTransactions(u, addr, [tx('t1', 5_000_000)], 100); assert.equal(L.balance(u), 0);
-  applyTransactions(u, addr, [tx('t1', 5_000_000, 100)], 104); assert.equal(L.balance(u), 0, '5 confirmations');
-  applyTransactions(u, addr, [tx('t1', 5_000_000, 100)], 105); assert.equal(L.balance(u), 5_000_000);
-  applyTransactions(u, addr, [tx('t1', 5_000_000, 100)], 200); assert.equal(L.balance(u), 5_000_000);
-  applyTransactions(u, addr, [tx('t2', 100, 100)], 200); assert.equal(L.balance(u), 5_000_000, 'below minimum');
-  applyTransactions(u, addr, [tx('t3', 5_000_000)], 200); applyTransactions(u, addr, [], 201);
-  assert.equal((db.prepare(`SELECT COUNT(*) c FROM deposits WHERE txid = 't3'`).get() as { c: number }).c, 0, 'dropped payment');
+test('LTC: addresses are checked and turned into the right script', () => {
+  const hash = 'c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2', p = Uint8Array.from(Buffer.from(hash, 'hex'));
+  const ltc = bech32.encode('ltc', [0, ...bech32.toWords(p)]);
+  assert.equal(A.addressScript(ltc, 'mainnet'), `0014${hash}`); assert.equal(A.addressScript(ltc.toUpperCase(), 'mainnet'), `0014${hash}`);
+  assert.equal(A.addressScript(ltc, 'testnet'), null);
+  assert.equal(A.addressScript(ltc.slice(0, -1) + (ltc.endsWith('q') ? 'p' : 'q'), 'mainnet'), null, 'typo');
+  assert.equal(A.addressScript('bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu', 'mainnet'), null, 'Bitcoin');
+  assert.match(A.addressScript('LM2WMpR1Rp6j3Sa59cMXMs1SPzj9eXpGc1', 'mainnet') ?? '', /^76a914[0-9a-f]{40}88ac$/);
 });
 
 test('withdrawals reserve money and close once', () => {
-  const u = player(), to = A.deriveAddress(A.parseXpub('zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs', 'testnet'), 1, 'testnet');
-  assert.throws(() => W.requestWithdrawal(u, 'nonsense', 5_000_000), /not a supported/);
-  assert.throws(() => W.requestWithdrawal(u, to, 50_000_000), /Not enough/);
-  const id = W.requestWithdrawal(u, to, 5_000_000);
-  assert.equal(L.balance(u), 5_000_000);
+  const u = player(), to = bech32.encode('tltc', [0, ...bech32.toWords(new Uint8Array(20).fill(7))]), PRICE = 80_000_000;
+  assert.throws(() => W.requestWithdrawal(u, 'nonsense', 5_000_000, PRICE), /not a supported/);
+  assert.throws(() => W.requestWithdrawal(u, to, 50_000_000, PRICE), /Not enough/);
+  const id = W.requestWithdrawal(u, to, 5_000_000, PRICE);
+  assert.equal(L.balance(u), 5_000_000); assert.equal(W.getWithdrawal(id)!.ltc, 6_250_000);
   W.closeWithdrawal(id, 'staff', null); assert.equal(L.balance(u), 10_000_000);
   assert.throws(() => W.closeWithdrawal(id, 'staff', null), /already closed/);
-  W.closeWithdrawal(W.requestWithdrawal(u, to, 5_000_000), 'staff', 'f'.repeat(64)); assert.equal(L.balance(u), 5_000_000);
+  W.closeWithdrawal(W.requestWithdrawal(u, to, 5_000_000, PRICE), 'staff', 'f'.repeat(64)); assert.equal(L.balance(u), 5_000_000);
 });
 
 test('web: login needed, origin checked, seed hidden during play', async () => {
@@ -239,7 +225,7 @@ test('discord: commands and every card build', async () => {
   const { report } = await import('../src/report.ts');
   assert.equal(commands.length, 8);
   const cards: any[] = [ui.lobbyPanel(), ui.walletPanel(), ui.rules(), ui.safekeyMenu(true), ui.safekeyMenu(false), ui.adminReply("A"), ui.stakePicker('chess'), ui.keyReply('AAAA-BBBB-CCCC'), ui.reportCard('x', report(0, Date.now() + 1)),
-    ui.withdrawalCard({ id: 1, user_id: '1', address: 'x', amount: 5, status: 'requested', txid: null }, [])];
+    ui.withdrawalCard({ id: 1, user_id: '1', address: 'x', amount: 5, status: 'requested', txid: null, ltc: 5, channel: null, message: null, at: 0, closed_at: null }, [])];
   for (const m of db.prepare('SELECT * FROM matches').all() as any[]) { cards.push(ui.matchCard(m)); if (m.ended_at) cards.push(ui.resultCard(m)); if (m.risk) cards.push(ui.fraudCard(m)); }
   for (const c of cards) for (const x of [...(c.embeds ?? []), ...(c.components ?? [])]) x.toJSON();
   ui.withdrawModal().toJSON(); ui.recoverModal().toJSON(); ui.replaceKeyModal().toJSON(); ui.paidModal('1').toJSON();

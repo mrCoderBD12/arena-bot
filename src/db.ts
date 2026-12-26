@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS flags (
   code TEXT NOT NULL, score INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL
 );
 
+-- From versions that gave every player an own address. Nothing is added here now.
 CREATE TABLE IF NOT EXISTS deposits (
   txid TEXT NOT NULL, vout INTEGER NOT NULL,
   user_id TEXT NOT NULL REFERENCES users(id), amount INTEGER NOT NULL,
@@ -98,6 +99,19 @@ CREATE TABLE IF NOT EXISTS deposits (
   at INTEGER NOT NULL,
   PRIMARY KEY (txid, vout)
 );
+CREATE TABLE IF NOT EXISTS invoices (
+  id INTEGER PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  usd INTEGER NOT NULL, ltc INTEGER NOT NULL UNIQUE, price INTEGER NOT NULL, address TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('open','checking','review','paid','rejected','expired','cancelled')),
+  txid TEXT, vout INTEGER, received INTEGER, credit INTEGER, reason TEXT,
+  channel TEXT, message TEXT, by_staff TEXT,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, closed_at INTEGER, missing_since INTEGER
+);
+CREATE INDEX IF NOT EXISTS invoices_status ON invoices(status);
+CREATE INDEX IF NOT EXISTS invoices_user ON invoices(user_id);
+-- Payments that were credited. Survives a database clear, so none can be used twice.
+CREATE TABLE IF NOT EXISTS used_outputs (txid TEXT NOT NULL, vout INTEGER NOT NULL, PRIMARY KEY (txid, vout));
 CREATE TABLE IF NOT EXISTS withdrawals (
   id INTEGER PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
@@ -131,6 +145,11 @@ addColumn('users', 'username', 'TEXT'); // Discord @name; "name" is the display 
 addColumn('users', 'note', `TEXT NOT NULL DEFAULT ''`); // private staff note
 addColumn('users', 'last_seen', 'INTEGER');
 if (addColumn('users', 'created_at', 'INTEGER')) db.exec('UPDATE users SET created_at = accepted_at');
+// The exact LTC to send. Withdrawals from before dollars were promised in LTC, so that amount stays.
+if (addColumn('withdrawals', 'ltc', 'INTEGER')) db.exec('UPDATE withdrawals SET ltc = amount');
+addColumn('withdrawals', 'channel', 'TEXT');
+addColumn('withdrawals', 'message', 'TEXT');
+addColumn('withdrawals', 'closed_at', 'INTEGER');
 addColumn('safekeys', 'hint', 'TEXT'); // last 4 characters, so staff can tell keys apart
 
 /**
@@ -156,7 +175,6 @@ SELECT u.name AS user, u.username, u.id AS user_id,
   (SELECT COUNT(*) FROM matches WHERE status = 'settled' AND ((p0 = u.id AND winner = 1) OR (p1 = u.id AND winner = 0))) AS losses,
   (SELECT COUNT(*) FROM matches WHERE status = 'settled' AND winner IS NULL AND (p0 = u.id OR p1 = u.id)) AS draws,
   (SELECT COUNT(*) FROM matches WHERE risk > 0 AND (p0 = u.id OR p1 = u.id)) AS flagged,
-  u.address AS deposit_address,
   CASE WHEN u.moved_to IS NOT NULL THEN 'moved' WHEN u.frozen THEN 'frozen'
     WHEN EXISTS (SELECT 1 FROM recoveries r WHERE r.old_id = u.id AND r.status IN ('pending','disputed')) THEN 'locked'
     WHEN u.accepted_at IS NULL THEN 'new' ELSE 'active' END AS status,
@@ -176,6 +194,11 @@ const boundNetwork = getSetting('network');
 if (boundNetwork && boundNetwork !== config.network)
   throw new Error(`${config.dbPath} was created for ${boundNetwork}. Use a new DB_PATH for ${config.network}.`);
 setSetting('network', config.network);
+if (!getSetting('unit')) {
+  if (config.network === 'mainnet' && db.prepare('SELECT 1 FROM accounts a JOIN users u ON u.id = a.id WHERE a.balance > 0').get())
+    throw new Error(`${config.dbPath} holds real balances in LTC, from before this version counted in dollars. Pay the players out with the old version first, then use a new DB_PATH.`);
+  setSetting('unit', 'usd');
+}
 
 if (!config.ipSalt) {
   config.ipSalt = getSetting('ip_salt') ?? randomBytes(16).toString('hex');

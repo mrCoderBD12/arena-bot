@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids.filter((k) => k != null && k !== false)); return e; };
-const ltc = (n) => `${(n / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} LTC`;
+const usd = (n) => { const a = Math.abs(n), f = String(a % 1e6).padStart(6, '0').replace(/0+$/, '').padEnd(2, '0'); return `${n < 0 ? '-' : ''}$${Math.floor(a / 1e6).toLocaleString('en-US')}.${f}`; };
+const ltc = (n) => `${(n / 1e8).toFixed(8)} LTC`;
 const when = (ms) => (ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'unknown');
 const ago = (ms) => {
   if (!ms) return 'never';
@@ -39,7 +40,7 @@ const acts = (...b) => el('div', 'acts', ...b);
 const card = (...kids) => el('div', 'card', ...kids);
 const flush = (...kids) => el('div', 'card flush', ...kids);
 const copy = (text, label = text) => { const b = button(label, async () => { try { await navigator.clipboard.writeText(text); toast('Copied.'); } catch { getSelection().selectAllChildren(b); toast('Selected. Copy it from the menu.'); } }, 'copy'); b.setAttribute('aria-label', `Copy ${text}`); return b; };
-const STATUS = { active: 'good', settled: 'good', paid: 'good', frozen: 'bad', rejected: 'bad', held: 'warn', locked: 'warn', requested: 'warn', waiting: 'warn' };
+const STATUS = { active: 'good', settled: 'good', paid: 'good', frozen: 'bad', rejected: 'bad', held: 'warn', locked: 'warn', requested: 'warn', waiting: 'warn', review: 'warn', checking: 'warn' };
 const status = (s) => tag(s[0].toUpperCase() + s.slice(1), STATUS[s]);
 const list = (rows) => el('dl', 'list', ...rows.map(([k, v]) => el('div', '', el('dt', '', k), el('dd', '', v))));
 const tile = (k, v, note) => el('div', 'tile', el('dt', '', k), el('dd', '', String(v)), note && el('small', '', note));
@@ -80,6 +81,7 @@ const act = (label, action, id, ask, cls = ask.danger ? 'danger' : '') => button
 
 const result = (m) => (m.winner === null ? m.reason ?? 'In progress' : `${m.winner ? m.n1 : m.n0} won: ${m.reason}`);
 const openRecoveries = () => d.recoveries.filter((r) => r.status === 'pending' || r.status === 'disputed');
+const badDeposits = () => d.invoices.filter((v) => v.status === 'review');
 const unpaid = () => d.withdrawals.filter((w) => w.status === 'requested');
 const go = (t) => { tab = t; page = 0; filter.q = ''; render(); load(); scrollTo(0, 0); };
 
@@ -104,14 +106,16 @@ const views = {
     return [
       t.problems.length ? el('div', 'alert wrong', el('strong', '', `Ledger problem: ${t.problems.join('; ')}`)) : null,
       review ? alert(`${plural(review, 'case')} waiting for your decision`, 'review', 'Review now') : null,
-      pay.length ? alert(`${plural(pay.length, 'withdrawal')} to pay, ${ltc(pay.reduce((a, w) => a + w.amount, 0))}`, 'withdrawals', 'Open withdrawals') : null,
-      el('dl', 'tiles', tile('Owed to players', ltc(t.owed), 'Keep at least this in your wallet'), tile('House balance', ltc(t.house), `${ltc(t.fees)} earned in this period`),
+      pay.length ? alert(`${plural(pay.length, 'withdrawal')} to pay, ${usd(pay.reduce((a, w) => a + w.amount, 0))}`, 'withdrawals', 'Open withdrawals') : null,
+      badDeposits().length ? alert(`${plural(badDeposits().length, 'deposit')} to check`, 'deposits', 'Open deposits') : null,
+      d.depositAddress ? null : el('div', 'alert', el('strong', '', 'Deposits are off. In the terminal, run: npm run address -- YOUR_LITECOIN_ADDRESS')),
+      el('dl', 'tiles', tile('Owed to players', usd(t.owed), 'Keep more than this in LTC, because its price moves'), tile('House balance', usd(t.house), `${usd(t.fees)} earned in this period`),
         tile('Players', c.players, `${c.seen} seen in this period`), tile('Playing now', plural(c.live, 'match', 'matches'), `${c.queued} waiting for an opponent`)),
       el('div', 'cols', chart(), card(el('h2', '', 'In this period'), list([
         ['Chess matches', String(t.chess)], ['Ludo matches', String(t.ludo)], ['Cancelled or refunded', String(t.refunded)], ['Flagged', String(t.flagged)],
-        ['Staked', ltc(t.staked)], ['Deposits', ltc(t.deposits)], ['Withdrawals paid', ltc(t.withdrawals)], ['Added by staff', ltc(t.adjusted)]]))),
+        ['Staked', usd(t.staked)], ['Deposits', usd(t.deposits)], ['Withdrawals paid', usd(t.withdrawals)], ['Added by staff', usd(t.adjusted)]]))),
       flush(el('h2', '', 'Admin log'), table(['When', 'Admin', 'Action'], d.log.slice(0, 12).map((l) => [when(l.at), l.name ?? l.user_id, l.action]), 'Nothing yet.')),
-      t.problems.length ? null : el('p', 'good', 'Ledger check passed: every litoshi is accounted for.'),
+      t.problems.length ? null : el('p', 'good', 'Ledger check passed: every cent is accounted for.'),
     ];
   },
   players() {
@@ -120,14 +124,14 @@ const views = {
     return [flush(
       table(['User', 'User ID', 'Safekey', ['Balance', 'right'], ['Won / lost / drawn', 'right'], 'Last seen', 'Status', ''], p.rows.map((x) => [
         two(x.user, x.username ? '@' + x.username : ''), copy(x.user_id), x.safekey ? el('span', 'mono', x.safekey.replaceAll('*', '•')) : el('span', 'soft', 'Not set'),
-        el('strong', 'num', ltc(x.balance)), num(`${x.wins} / ${x.losses} / ${x.draws}`), ago(x.last_seen), status(x.status), button('Open', () => openPlayer(x.user_id)),
+        el('strong', 'num', usd(x.balance)), num(`${x.wins} / ${x.losses} / ${x.draws}`), ago(x.last_seen), status(x.status), button('Open', () => openPlayer(x.user_id)),
       ]), filter.q ? 'No player matches that search.' : 'No players yet. They appear after they first press a button in Discord.'),
       p.total > p.size ? el('div', 'pager', turn('Previous', -1, p.page === 0), el('span', '', `${p.page * p.size + 1} to ${last} of ${p.total}`), turn('Next', 1, last >= p.total)) : null)];
   },
   review: () => [
     flush(el('h2', '', 'Payouts on hold'), table(['Match', 'Result', 'Why', ''], d.held.map((m) => [
-      two(`${GAME[m.game]} ${m.id}`, `${ltc(m.stake)} each`), two(`${m.n0} vs ${m.n1}`, result(m)), el('span', '', ...m.flags.map((f) => two(f.detail, `${f.code}, risk +${f.score}`))),
-      acts(act('Pay winner', 'release', m.id, { text: `Pay ${m.winner ? m.n1 : m.n0}?` }), act('Refund both', 'refund', m.id, { text: `Return ${ltc(m.stake)} to both players?` }),
+      two(`${GAME[m.game]} ${m.id}`, `${usd(m.stake)} each`), two(`${m.n0} vs ${m.n1}`, result(m)), el('span', '', ...m.flags.map((f) => two(f.detail, `${f.code}, risk +${f.score}`))),
+      acts(act('Pay winner', 'release', m.id, { text: `Pay ${m.winner ? m.n1 : m.n0}?` }), act('Refund both', 'refund', m.id, { text: `Return ${usd(m.stake)} to both players?` }),
         act('Refund and freeze', 'freeze-both', m.id, { text: 'Refund both players and freeze both accounts?', danger: true })),
     ]), 'Nothing to review. Suspicious matches are held here before anyone is paid.')),
     flush(el('h2', '', 'Account recoveries'), table(['Old account', 'New account', 'Status', ''], openRecoveries().map((r) => [
@@ -135,13 +139,22 @@ const views = {
       acts(act('Approve', 'approve', r.id, { text: `Move the whole balance of ${r.old_name} to ${r.new_name} now?` }), act('Deny', 'deny', r.id, { text: 'Deny this recovery? The old account is unlocked and its safekey is cancelled.', danger: true })),
     ]), 'No recoveries are waiting.')),
   ],
+  deposits: () => [
+    d.depositAddress ? card(el('h2', '', 'Deposit address'), copy(d.depositAddress)) : null,
+    flush(table(['Player', ['Amount', 'right'], 'Payment', 'Status', ''], d.invoices.map((v) => [
+      two(v.name, `#${v.id}, ${when(v.created_at)}`), el('strong', 'num', two(usd(v.credit ?? v.usd), ltc(v.received ?? v.ltc))),
+      v.txid ? el('span', 'mono addr', v.txid) : el('span', 'soft', 'Not submitted'),
+      v.status === 'review' ? two(status(v.status), v.reason === 'late' ? 'Paid too late' : `Wrong amount, asked ${ltc(v.ltc)}`) : status(v.status),
+      v.status === 'review' ? acts(act('Credit', 'credit-deposit', v.id, { text: `Add ${usd(v.credit)} to ${v.name}?\nAnyone can copy a payment from the blockchain. First see proof from the player's wallet.` }, 'primary'),
+        act('Reject', 'reject-deposit', v.id, { text: `Reject this deposit from ${v.name}?`, danger: true })) : '',
+    ]), 'No deposits yet.'))],
   withdrawals: () => [flush(table(['Player', ['Amount', 'right'], 'Send to', 'Status', ''], d.withdrawals.map((w) => [
-    two(w.name, when(w.at)), el('strong', 'num', ltc(w.amount)), el('span', 'mono addr', w.address), w.txid ? two(status(w.status), el('span', 'mono', w.txid.slice(0, 16) + '…')) : status(w.status),
-    w.status === 'requested' ? acts(act('Mark as paid', 'paid', w.id, { text: `First send ${ltc(w.amount)} from your wallet to\n${w.address}`, fields: [{ label: 'Transaction ID', placeholder: '64 characters', minLength: 64, maxLength: 64 }] }, 'primary'),
-      act('Reject', 'reject', w.id, { text: `Reject and return ${ltc(w.amount)} to ${w.name}?`, danger: true })) : '',
+    two(w.name, when(w.at)), el('strong', 'num', two(usd(w.amount), ltc(w.ltc))), el('span', 'mono addr', w.address), w.txid ? two(status(w.status), el('span', 'mono', w.txid.slice(0, 16) + '…')) : status(w.status),
+    w.status === 'requested' ? acts(act('Mark as paid', 'paid', w.id, { text: `First send ${ltc(w.ltc)} from your wallet to\n${w.address}`, fields: [{ label: 'Transaction ID', placeholder: '64 characters', minLength: 64, maxLength: 64 }] }, 'primary'),
+      act('Reject', 'reject', w.id, { text: `Reject and return ${usd(w.amount)} to ${w.name}?`, danger: true })) : '',
   ]), 'No withdrawals yet.'))],
   matches: () => [flush(table(['Match', 'Players', ['Stake', 'right'], 'Status', ''], d.matches.map((m) => [
-    two(`${GAME[m.game]} ${m.id}`, when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), num(m.stake ? ltc(m.stake) : 'Free'), m.risk ? two(status(m.status), `Risk ${m.risk}`) : status(m.status),
+    two(`${GAME[m.game]} ${m.id}`, when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), num(m.stake ? usd(m.stake) : 'Free'), m.risk ? two(status(m.status), `Risk ${m.risk}`) : status(m.status),
     m.status === 'waiting' || m.status === 'active' ? acts(act('Cancel match', 'cancel', m.id, { text: 'Stop this match and refund both players?', danger: true })) : '',
   ]), filter.q ? 'No match fits that search.' : 'No matches yet.'))],
   database() {
@@ -168,20 +181,20 @@ async function openPlayer(id) {
   const live = !p.moved_to;
   $('drawerbody').replaceChildren(...[
     el('div', 'row', el('div', 'two', el('h1', '', p.user), el('span', 'soft', p.username ? '@' + p.username : 'No username yet')), el('div', 'acts', status(p.status), button('Close', () => box.close()))),
-    el('dl', 'tiles', tile('Balance', ltc(p.balance)), tile('Deposited', ltc(p.deposited)), tile('Withdrawn', ltc(p.withdrawn)), tile('Won / lost / drawn', `${p.wins} / ${p.losses} / ${p.draws}`), tile('Staked', ltc(p.staked)), tile('Prizes', ltc(p.won))),
+    el('dl', 'tiles', tile('Balance', usd(p.balance)), tile('Deposited', usd(p.deposited)), tile('Withdrawn', usd(p.withdrawn)), tile('Won / lost / drawn', `${p.wins} / ${p.losses} / ${p.draws}`), tile('Staked', usd(p.staked)), tile('Prizes', usd(p.won))),
     live && acts(
-      act('Change balance', 'adjust', id, { text: `Change the balance of ${p.user}${d.network === 'mainnet' ? '\nThis is real money you will owe. Cover it from your wallet.' : ''}`, fields: [{ label: 'LTC to add. Use a minus to remove, such as -0.05', placeholder: '0.05', inputMode: 'text' }, { label: 'Reason, saved in the admin log', maxLength: 200 }] }),
+      act('Change balance', 'adjust', id, { text: `Change the balance of ${p.user}${d.network === 'mainnet' ? '\nThis is real money you will owe. Cover it from your wallet.' : ''}`, fields: [{ label: 'Dollars to add. Use a minus to remove, such as -2.50', placeholder: '5', inputMode: 'text' }, { label: 'Reason, saved in the admin log', maxLength: 200 }] }),
       act(p.safekey ? 'Issue new safekey' : 'Create safekey', 'new-safekey', id, { text: `Create a new safekey for ${p.user}?${p.safekey ? ' The old one stops working.' : ''}\nFirst make sure the real owner is asking.` }),
       p.safekey && act('Cancel safekey', 'reset-safekey', id, { text: `Cancel the safekey of ${p.user}? They can create a new one in Discord.`, danger: true }),
       p.status === 'frozen' ? act('Unfreeze', 'unfreeze', id, { text: `Unfreeze ${p.user}?` }) : act('Freeze', 'freeze', id, { text: `Stop ${p.user} from playing and withdrawing?`, danger: true })),
     section('Account', list([
-      ['User ID', copy(p.user_id)], ['Safekey', p.safekey ? `${p.safekey.replaceAll('*', '•')}, set ${when(p.safekey_at)}` : 'Not set'], ['Deposit address', p.deposit_address ? copy(p.deposit_address) : 'Not created'],
+      ['User ID', copy(p.user_id)], ['Safekey', p.safekey ? `${p.safekey.replaceAll('*', '•')}, set ${when(p.safekey_at)}` : 'Not set'],
       ['Joined', when(p.joined_at)], ['Last seen', ago(p.last_seen)], ['Flagged matches', String(p.flagged)], ...(p.moved_to ? [['Moved to', copy(p.moved_to)]] : [])])),
     p.linked.length ? section('Linked accounts', el('p', 'soft', 'Logged in from the same browser or IP address. This may be one person, or people sharing a network.'),
       acts(...p.linked.map((l) => button(`${l.name}, same ${l.device ? 'browser' : 'IP'}`, () => openPlayer(l.id))))) : null,
     section('Staff note', note, acts(button('Save note', async () => { try { await api('do', { action: 'note', id, value: note.value }); toast('Note saved.'); } catch (e) { toast(e.message); } }))),
     section('Matches', table(['Match', 'Result', 'Status'], p.matches.map((m) => [two(GAME[m.game], when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), status(m.status)]), 'No matches yet.', false)),
-    section('Balance history', table(['When', 'What', ['Amount', 'right']], p.history.map((h) => [when(h.at), KIND[h.kind] ?? h.kind, el('span', h.dst === id ? 'num good' : 'num', `${h.dst === id ? '+' : '-'}${ltc(h.amount)}`)]), 'No activity yet.', false)),
+    section('Balance history', table(['When', 'What', ['Amount', 'right']], p.history.map((h) => [when(h.at), KIND[h.kind] ?? h.kind, el('span', h.dst === id ? 'num good' : 'num', `${h.dst === id ? '+' : '-'}${usd(h.amount)}`)]), 'No activity yet.', false)),
   ].filter(Boolean));
   if (!box.open) box.showModal();
   box.scrollTop = top;
@@ -190,7 +203,7 @@ $('drawer').onclick = (e) => { if (e.target === $('drawer')) $('drawer').close()
 
 /* ---------- frame ---------- */
 
-const TABS = { overview: 'Overview', players: 'Players', matches: 'Matches', review: 'Review', withdrawals: 'Withdrawals', database: 'Database' };
+const TABS = { overview: 'Overview', players: 'Players', matches: 'Matches', review: 'Review', deposits: 'Deposits', withdrawals: 'Withdrawals', database: 'Database' };
 let typing;
 function tools() {
   const pick = (key, label, options) => {
@@ -198,7 +211,7 @@ function tools() {
     s.value = filter[key]; s.setAttribute('aria-label', label); s.onchange = () => { filter[key] = s.value; page = 0; load(); }; return s;
   };
   const search = () => {
-    const q = Object.assign(el('input'), { type: 'search', id: 'q', value: filter.q, placeholder: tab === 'players' ? 'Name, user ID or address' : 'Player or match ID' });
+    const q = Object.assign(el('input'), { type: 'search', id: 'q', value: filter.q, placeholder: tab === 'players' ? 'Name or user ID' : 'Player or match ID' });
     q.setAttribute('aria-label', 'Search'); q.oninput = () => { filter.q = q.value; page = 0; clearTimeout(typing); typing = setTimeout(load, 250); }; return q;
   };
   if (tab === 'overview') return [pick('days', 'Period', { 1: 'Last 24 hours', 7: 'Last 7 days', 30: 'Last 30 days' })];
@@ -207,7 +220,7 @@ function tools() {
 }
 let drawn;
 function render() {
-  const n = { review: d.held.length + openRecoveries().length, withdrawals: unpaid().length };
+  const n = { review: d.held.length + openRecoveries().length, deposits: badDeposits().length, withdrawals: unpaid().length };
   $('tabs').replaceChildren(...Object.entries(TABS).map(([k, label]) => { const b = button(label, () => go(k)); if (n[k]) b.append(el('b', '', String(n[k]))); if (k === tab) b.setAttribute('aria-current', 'page'); return b; }));
   $('net').textContent = d.network === 'mainnet' ? 'Real LTC' : 'Test mode';
   $('title').textContent = TABS[tab];

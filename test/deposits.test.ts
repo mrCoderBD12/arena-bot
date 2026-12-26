@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import test from 'node:test';
+import { bech32 } from '@scure/base';
+const wallet = (n: number) => bech32.encode('tltc', [0, ...bech32.toWords(new Uint8Array(20).fill(n))]);
+Object.assign(process.env, { DB_PATH: ':memory:', LTC_NETWORK: 'testnet', LTC_ADDRESS: wallet(1), DISCORD_TOKEN: 'x', GUILD_ID: 'g' });
+const { db, setSetting } = await import('../src/db.ts');
+const L = await import('../src/ledger.ts');
+const I = await import('../src/invoices.ts');
+const W = await import('../src/withdrawals.ts');
+const { config } = await import('../src/config.ts');
+const { agree, fixPrice } = await import('../src/ltc/price.ts');
+const { addressScript } = await import('../src/ltc/address.ts');
+
+/* A small blockchain behind fetch. */
+const PRICE = 80_000_000, chain = new Map<string, any>();
+let tip = 1000, down = false, n = 0;
+globalThis.fetch = (async (url: string) => {
+  if (down) throw new Error('offline');
+  const path = String(url).replace(config.explorerUrl, '');
+  const reply = (body: unknown) => new Response(typeof body === 'string' ? body : JSON.stringify(body));
+  if (path === '/block-height/0') return reply('4966625a4b2851d9fdee139e56211a0d88575f59ed816ff5e6a63deb4e3e29a0');
+  if (path === '/blocks/tip/height') return reply(String(tip));
+  const tx = chain.get(path.slice(4));
+  return tx ? reply(tx) : new Response('Transaction not found', { status: 404 });
+}) as typeof fetch;
+const pay = (outs: [string, number][], conf = 0, at = Date.now()) => {
+  const txid = (++n).toString(16).padStart(64, 'a');
+  chain.set(txid, { txid, vin: [{}], vout: outs.map(([a, value]) => ({ scriptpubkey: addressScript(a, 'testnet'), value })), status: conf ? { confirmed: true, block_height: tip - conf + 1, block_time: Math.floor(at / 1000) } : { confirmed: false } });
+  return txid;
+};
+const US = config.ltcAddress;
+const player = () => { const id = `u${++n}`; L.ensureUser(id, id); db.prepare('UPDATE users SET accepted_at = 1').run(); return id; };
+const invoice = (u = player(), usd = 10_000_000) => I.createInvoice(u, usd, PRICE);
+fixPrice(80);
+
+test('a matching payment is credited once, in dollars, after it confirms', async () => {
+  const v = invoice(), txid = pay([[wallet(9), 5], [US, v.ltc]]);
+  assert.ok(v.ltc > 12_500_000 && v.ltc < 12_510_000);
+  assert.equal((await I.submitPayment(v.id, v.user_id, ` https://litecoinspace.org/tx/${txid.toUpperCase()} `)).status, 'checking');
+  await I.processInvoices(); assert.equal(L.balance(v.user_id), 0);
+  chain.get(txid).status = { confirmed: true, block_height: tip, block_time: Date.now() / 1000 };
+  tip += 4; await I.processInvoices(); assert.equal(L.balance(v.user_id), 0, '5 confirmations');
+  tip += 1; await I.processInvoices(); assert.equal(L.balance(v.user_id), 10_000_000);
+  await I.processInvoices(); assert.equal(L.balance(v.user_id), 10_000_000);
+  await assert.rejects(I.submitPayment(v.id, v.user_id, txid), /already submitted/);
+  const again = invoice(v.user_id);
+  await assert.rejects(I.submitPayment(again.id, v.user_id, txid), /already used/);
+  assert.deepEqual(L.audit(), []);
+});
+
+test('nobody can claim the payment of another player', async () => {
+  const victim = invoice(), thief = invoice(), txid = pay([[US, victim.ltc]], 10);
+  assert.notEqual(victim.ltc, thief.ltc);
+  await assert.rejects(I.submitPayment(thief.id, thief.user_id, txid), /belongs to another/);
+  await assert.rejects(I.submitPayment(victim.id, thief.user_id, txid), /not your deposit/);
+  assert.equal((await I.submitPayment(victim.id, victim.user_id, txid)).status, 'paid');
+  await assert.rejects(I.submitPayment(thief.id, thief.user_id, txid), /already used/);
+});
+
+test('fake, unrelated and old payments are refused, and the invoice stays open', async () => {
+  const v = invoice(), sub = (t: string) => I.submitPayment(v.id, v.user_id, t);
+  await assert.rejects(sub('hello'), /not a transaction ID/);
+  await assert.rejects(sub('f'.repeat(65)), /not a transaction ID/);
+  await assert.rejects(sub('f'.repeat(64)), /not found/);
+  await assert.rejects(sub(pay([[wallet(9), v.ltc]], 10)), /does not pay our address/);
+  await assert.rejects(sub(pay([[US, v.ltc]], 100, Date.now() - 5 * 3_600_000)), /older than your invoice/);
+  down = true; await assert.rejects(sub('f'.repeat(64)), /payment is safe/); down = false;
+  assert.equal(I.getInvoice(v.id)!.status, 'open');
+});
+
+test('one transaction from an exchange can pay two players', async () => {
+  const a = invoice(), b = invoice(), txid = pay([[US, a.ltc], [US, b.ltc]], 10);
+  assert.equal((await I.submitPayment(b.id, b.user_id, txid)).status, 'paid');
+  assert.equal((await I.submitPayment(a.id, a.user_id, txid)).status, 'paid');
+});
+
+test('a wrong amount waits for staff, and only one claim can be credited', async () => {
+  const a = invoice(), b = invoice(), txid = pay([[US, 6_250_000]], 10);
+  const r = await I.submitPayment(a.id, a.user_id, txid);
+  assert.equal(r.status, 'review'); assert.equal(r.credit, 5_000_000, 'the value that arrived');
+  assert.equal((await I.submitPayment(b.id, b.user_id, txid)).status, 'review');
+  assert.deepEqual(I.rivals(I.getInvoice(b.id)!), [a.user_id]);
+  I.decideInvoice(a.id, 'staff', true); assert.throws(() => I.decideInvoice(b.id, 'staff', true), /already used/);
+  I.decideInvoice(b.id, 'staff', false); await I.processInvoices();
+  assert.equal(L.balance(a.user_id), 5_000_000); assert.equal(L.balance(b.user_id), 0);
+  assert.throws(() => I.decideInvoice(a.id, 'staff', true), /already decided/);
+});
+
+test('expiry: paid in time still counts, late uses the new price', async () => {
+  const intime = invoice(), late = invoice(), t1 = pay([[US, intime.ltc]], 10), t2 = pay([[US, late.ltc]], 10);
+  chain.get(t1).status.block_time = Math.floor((Date.now() - 1_800_000) / 1000);
+  db.prepare('UPDATE invoices SET created_at = created_at - 3600000, expires_at = ? WHERE id IN (?, ?)').run(Date.now() - 600_000, intime.id, late.id);
+  await I.processInvoices(); assert.equal(I.getInvoice(late.id)!.status, 'expired');
+  fixPrice(40);
+  assert.equal((await I.submitPayment(intime.id, intime.user_id, t1)).status, 'paid'); assert.equal(L.balance(intime.user_id), 10_000_000);
+  const r = await I.submitPayment(late.id, late.user_id, t2);
+  assert.equal(r.status, 'review'); assert.equal(r.reason, 'late'); assert.equal(r.credit, 5_000_000);
+  fixPrice(80);
+});
+
+test('a payment that disappears is not credited', async () => {
+  const v = invoice(), txid = pay([[US, v.ltc]]);
+  await I.submitPayment(v.id, v.user_id, txid); chain.delete(txid);
+  await I.processInvoices(); down = true; await assert.rejects(I.processInvoices(Date.now() + 9e6)); down = false;
+  assert.equal(I.getInvoice(v.id)!.status, 'checking', 'an outage is not a missing payment');
+  await I.processInvoices(Date.now() + 9e6); assert.equal(I.getInvoice(v.id)!.status, 'rejected'); assert.equal(L.balance(v.user_id), 0);
+});
+
+test('a deposit still confirming follows a recovered account', async () => {
+  const v = invoice(), fresh = player(), txid = pay([[US, v.ltc]]);
+  await I.submitPayment(v.id, v.user_id, txid);
+  db.prepare('UPDATE users SET moved_to = ?, frozen = 1 WHERE id = ?').run(fresh, v.user_id);
+  chain.get(txid).status = { confirmed: true, block_height: tip - 9, block_time: Date.now() / 1000 };
+  await I.processInvoices(); assert.equal(L.balance(fresh), 10_000_000); assert.equal(L.balance(v.user_id), 0);
+});
+
+test('limits, and a price is only trusted when sources agree', () => {
+  const u = player(); invoice(u); assert.throws(() => invoice(u), /already have an open/);
+  assert.throws(() => invoice(player(), 500_000), /minimum/);
+  assert.throws(() => W.requestWithdrawal(u, US, 5_000_000, PRICE), /deposit address/);
+  assert.equal(agree([80, 81], 2), 80); assert.equal(agree([80, 90], 2), null); assert.equal(agree([80], 2), null);
+  assert.equal(agree([80, 9000, 81], 2), 81); assert.equal(agree([NaN, 0, 80], 1), 80);
+});
+
+test('Discord: deposit and withdraw open private channels and follow the payment', async () => {
+  const { Client, PermissionFlagsBits: P } = await import('discord.js');
+  Client.prototype.login = async function () { return 'x'; };
+  const { startBot } = await import('../src/discord/bot.ts');
+  const client = await startBot() as any;
+  const rooms = new Map<string, any>();
+  const make = (o: any) => {
+    const room: any = { ...o, id: `c${++n}`, parentId: o.parent, sent: [] as any[], edits: [] as any[], delete: async () => rooms.delete(room.id) };
+    room.send = async (m: any) => { m.embeds?.forEach((e: any) => e.toJSON()); m.components?.forEach((c: any) => c.toJSON()); room.sent.push(m); return { id: `m${++n}`, pin: async () => {}, edit: async (x: any) => room.edits.push(x) }; };
+    room.messages = { edit: async (_id: string, m: any) => { m.embeds.forEach((e: any) => e.toJSON()); m.components.forEach((c: any) => c.toJSON()); room.edits.push(m); } };
+    rooms.set(room.id, room); return room;
+  };
+  client.channels = { fetch: async (id: string) => rooms.get(id) ?? null };
+  client.users = { send: async () => {} };
+  const guild = { id: 'g', members: { me: { id: 'bot' } }, channels: { create: async (o: any) => make(o), cache: { filter: (f: any) => ({ size: [...rooms.values()].filter(f).length }) } } };
+  setSetting('staffRole', 'staff'); const desk = make({ name: 'withdrawals' }); setSetting('ch:withdrawals', desk.id);
+  const press = async (user: string, kind: 'button' | 'modal', customId: string, fields: Record<string, string> = {}, channelId = '', staff = false) => {
+    const out: any = { replies: [] as string[] }, say = async (m: any) => { out.replies.push(typeof m === 'string' ? m : m.content); };
+    const i: any = Object.assign(new EventEmitter(), { customId, guildId: 'g', guild, channelId, channel: rooms.get(channelId), user: { id: user, displayName: user, username: user },
+      memberPermissions: { has: () => staff }, member: { roles: { cache: { has: () => false } } }, fields: { getTextInputValue: (k: string) => fields[k] }, deferred: false, replied: false,
+      isRepliable: () => true, isChatInputCommand: () => false, isButton: () => kind === 'button', isStringSelectMenu: () => false, isModalSubmit: () => kind === 'modal', isFromMessage: () => true,
+      reply: say, followUp: say, editReply: say, update: say, showModal: async (m: any) => { out.modal = m.toJSON(); }, deferUpdate: async () => {}, deferReply: async () => { i.deferred = true; } });
+    client.emit('interactionCreate', i); await new Promise((r) => setTimeout(r, 60));
+    return out;
+  };
+  const u = player();
+  assert.equal((await press(u, 'button', 'w:deposit')).modal.custom_id, 'deposit');
+  const opened = await press(u, 'modal', 'deposit', { amount: '$10' });
+  const v = db.prepare('SELECT * FROM invoices WHERE user_id = ?').get(u) as any, room = rooms.get(v.channel);
+  assert.match(opened.replies[0], new RegExp(`<#${v.channel}>`));
+  assert.equal(rooms.get(room.parentId).name, '📥 Deposits');
+  const rule = (id: string) => room.permissionOverwrites.find((o: any) => o.id === id);
+  assert.ok(rule('g').deny.includes(P.ViewChannel) && rule(u).allow.includes(P.ViewChannel) && rule('staff').allow.includes(P.ViewChannel)); assert.equal(room.permissionOverwrites.length, 4);
+  assert.ok(JSON.stringify(room.sent[0].embeds[0].toJSON()).includes(US));
+  assert.match((await press(u, 'button', `inv:amount:${v.id}`)).replies[0], /^0\.\d{8}$/);
+  assert.match((await press('stranger', 'button', `inv:submit:${v.id}`)).replies[0], /Only the player/);
+  assert.equal((await press(u, 'button', `inv:submit:${v.id}`)).modal.custom_id, `txid:${v.id}`);
+  assert.match((await press(u, 'button', `inv:close:${v.id}`, {}, room.id)).replies[0], /cannot be closed/);
+  const done = await press(u, 'modal', `txid:${v.id}`, { txid: pay([[US, v.ltc]], 10) });
+  assert.match(done.replies[0], /\$10\.00 was added/);
+  assert.match(room.sent.at(-1), /added to your account.*\$10\.00/); assert.match(room.edits.at(-1).embeds[0].data.description, /\$10\.00 was added/);
+  await press(u, 'button', `inv:close:${v.id}`, {}, room.id); assert.ok(!rooms.has(room.id));
+
+  await press(u, 'modal', 'withdraw', { amount: '5', address: wallet(7) });
+  const w = db.prepare('SELECT * FROM withdrawals WHERE user_id = ?').get(u) as any, out = rooms.get(w.channel);
+  assert.equal(rooms.get(out.parentId).name, '📤 Withdrawals'); assert.equal(w.ltc, 6_250_000);
+  assert.match(desk.sent.at(-1).embeds[0].data.description, /\$5\.00.*0\.06250000 LTC/s);
+  await press('boss', 'modal', `paid:${w.id}`, { txid: 'b'.repeat(64) }, '', true);
+  assert.match(out.sent.at(-1), /was sent/); assert.equal(L.balance(u), 5_000_000);
+
+  // A wrong amount goes to staff, who can credit it from Discord.
+  await press(u, 'modal', 'deposit', { amount: '10' });
+  const x = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any;
+  await press(u, 'modal', `txid:${x.id}`, { txid: pay([[US, 2_500_000]], 10) });
+  assert.match(desk.sent.at(-1).embeds[0].data.title, /needs a decision/);
+  assert.match((await press(u, 'button', `inv:credit:${x.id}`)).replies[0], /Only staff/);
+  await press('boss', 'button', `inv:credit:${x.id}`, {}, '', true); await I.processInvoices();
+  assert.equal(L.balance(u), 7_000_000); assert.deepEqual(L.audit(), []);
+});

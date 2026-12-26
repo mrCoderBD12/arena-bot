@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 const dir = mkdtempSync(join(tmpdir(), 'arena-'));
-Object.assign(process.env, { DB_PATH: join(dir, 't.db'), LTC_NETWORK: 'testnet', STAKES: '0,0.01', RECOVERY_HOURS: '24',
-  LTC_XPUB: 'zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs' });
+Object.assign(process.env, { DB_PATH: join(dir, 't.db'), LTC_NETWORK: 'testnet', STAKES_USD: '0,1', RECOVERY_HOURS: '24' });
 const { db } = await import('../src/db.ts');
 const { config } = await import('../src/config.ts');
 const L = await import('../src/ledger.ts');
@@ -13,8 +12,6 @@ const M = await import('../src/matches.ts');
 const R = await import('../src/recovery.ts');
 const A = await import('../src/admin.ts');
 const W = await import('../src/withdrawals.ts');
-const { depositAddress } = await import('../src/ltc/address.ts');
-const { applyTransactions } = await import('../src/ltc/watcher.ts');
 const { startWeb } = await import('../src/web/server.ts');
 const Database = (await import('better-sqlite3')).default;
 
@@ -27,22 +24,19 @@ const player = (coins = 5_000_000) => {
 const later = () => Date.now() + 25 * 3_600_000;
 test.afterEach(() => assert.deepEqual(L.audit(), []));
 
-test('safekey: moves balance after the wait, once, and later deposits follow', () => {
+test('safekey: moves balance after the wait, once', () => {
   const old = player(), fresh = player(0), key = R.createSafekey(old);
   assert.ok(!JSON.stringify(db.prepare('SELECT * FROM safekeys').all()).includes(key.replaceAll('-', '')));
   assert.throws(() => R.createSafekey(old), /already have/);
   assert.throws(() => R.startRecovery(old, key), /using now/);
   assert.throws(() => R.startRecovery(fresh, 'WRONG'), /not valid/);
-  const addr = depositAddress(old);
   R.startRecovery(fresh, key.toLowerCase());
-  assert.throws(() => W.requestWithdrawal(old, addr, 5_000_000), /being recovered/);
+  assert.throws(() => W.requestWithdrawal(old, 'x', 5_000_000, 80_000_000), /being recovered/);
   assert.throws(() => M.enqueue(old, 'chess', 0), /being recovered/);
   R.processRecoveries(); assert.equal(L.balance(old), 5_000_000, 'still waiting');
   R.processRecoveries(later()); assert.equal(L.balance(old), 0); assert.equal(L.balance(fresh), 5_000_000);
   R.processRecoveries(later()); assert.equal(L.balance(fresh), 5_000_000);
   assert.throws(() => R.startRecovery(player(), key), /not valid/);
-  applyTransactions(old, addr, [{ txid: 'late', vin: [{}], vout: [{ scriptpubkey_address: addr, value: 2_000_000 }], status: { confirmed: true, block_height: 1 } }], 50);
-  assert.equal(L.balance(fresh), 7_000_000);
 });
 
 test('safekey: objection goes to staff; open match delays; frozen refused', () => {
@@ -77,8 +71,7 @@ test('admin panel: access, actions, backup and clear', async () => {
   assert.equal((await call('login', { key })).status, 400, 'link works once');
   assert.equal((await call('do', { action: 'freeze', id: 'p1' }, 'http://evil.example')).status, 403);
 
-  const a = player(), b = player(), banned = player(); depositAddress(a);
-  const usedIndex = L.getUser(a)!.addr_index!;
+  const a = player(), b = player(), banned = player();
   M.enqueue(a, 'ludo', 1_000_000); const m = M.enqueue(b, 'ludo', 1_000_000)!;
   const text = await (await call('data?q=p')).text();
   assert.ok(text.includes(m.id) && !text.includes(m.server_seed), 'secret seed never leaves the server');
@@ -89,7 +82,7 @@ test('admin panel: access, actions, backup and clear', async () => {
   assert.equal(dump.subarray(0, 15).toString(), 'SQLite format 3');
 
   config.network = 'mainnet';
-  assert.match((await (await call('do', { action: 'clear', value: 'CLEAR' })).json() as any).error, /real LTC balances/);
+  assert.match((await (await call('do', { action: 'clear', value: 'CLEAR' })).json() as any).error, /real balances/);
   config.network = 'testnet';
   assert.equal((await call('do', { action: 'clear', value: 'clear' })).status, 400);
   const before = (db.prepare('SELECT COUNT(*) c FROM users').get() as any).c;
@@ -97,8 +90,6 @@ test('admin panel: access, actions, backup and clear', async () => {
   assert.ok(existsSync(backup));
   assert.equal((new Database(backup, { readonly: true }).prepare('SELECT COUNT(*) c FROM users').get() as any).c, before);
   assert.equal(L.getUser(a), undefined); assert.equal(L.getUser(banned)!.frozen, 1);
-  L.ensureUser('new', 'new'); depositAddress('new');
-  assert.ok(L.getUser('new')!.addr_index! > usedIndex, 'old deposit addresses are never reused');
   assert.equal((await call('data')).status, 200);
   await call('logout', {}); assert.equal((await call('data')).status, 401);
   server.closeAllConnections(); server.close();
@@ -124,10 +115,10 @@ test('player table, notes, hand-made balance changes, safekey issue and CSV', as
   L.ensureUser(id, '=HYPERLINK("x")', null, false);
   assert.equal(row(id)!.username, 'mallory', 'a mention does not erase the username');
   assert.equal(row(id)!.status, 'new'); assert.equal(row(id)!.safekey, null);
-  A.adjustBalance(id, '0.05', 'test coins'); assert.equal(row(id)!.balance, 5_000_000);
+  A.adjustBalance(id, '5', 'test coins'); assert.equal(row(id)!.balance, 5_000_000);
   assert.equal(row(id)!.deposited, 0, 'not counted as a deposit');
-  A.adjustBalance(id, '-0.02', 'mistake'); assert.equal(L.balance(id), 3_000_000);
-  assert.throws(() => A.adjustBalance(id, '-1', 'x'), /Not enough/);
+  A.adjustBalance(id, '-2', 'mistake'); assert.equal(L.balance(id), 3_000_000);
+  assert.throws(() => A.adjustBalance(id, '-100', 'x'), /Not enough/);
   assert.throws(() => A.adjustBalance(id, '1', ' '), /reason/);
   assert.throws(() => A.adjustBalance(id, 'lots', 'x'), /amount/);
   const old = R.createSafekey(id), key = R.issueSafekey(id);
@@ -155,5 +146,5 @@ test('every Discord button has an emoji and no custom ID repeats in a panel', as
   const { player: row } = await import('../src/report.ts');
   const id = (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id;
   for (const c of [ui.howTo(), ui.waitingCard([{ game: 'ludo', stake: 0, n: 2 }]), ui.waitingCard([]), ui.profileCard(row(id)!), ui.leaderboardCard([row(id)!])]) for (const e of c.embeds) e.toJSON();
-  assert.equal(Object.keys(NAMES).length, 10);
+  assert.equal(Object.keys(NAMES).length, 12);
 });

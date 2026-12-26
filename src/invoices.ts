@@ -1,0 +1,173 @@
+import { randomInt } from 'node:crypto';
+import { bus } from './bus.ts';
+import { config } from './config.ts';
+import { db } from './db.ts';
+import { currentOwner, getUser, isLocked, transfer, UserError } from './ledger.ts';
+import { addressScript } from './ltc/address.ts';
+import { getTip, getTx, type Tx } from './ltc/explorer.ts';
+import { getPrice } from './ltc/price.ts';
+import { CENT, formatUsd, ltcToUsd, usdToLtc } from './money.ts';
+
+/**
+ * Everyone pays the same address, and anyone can read payments to it on the blockchain. So each
+ * invoice asks for its own exact amount, never used by another invoice: a payment can only be
+ * claimed by the invoice it was made for. Anything else waits for staff.
+ */
+export interface Invoice {
+  id: number; user_id: string; usd: number; ltc: number; price: number; address: string;
+  /** open → checking → paid. A wrong amount or late payment goes to review first. */
+  status: 'open' | 'checking' | 'review' | 'paid' | 'rejected' | 'expired' | 'cancelled';
+  txid: string | null; vout: number | null; received: number | null; credit: number | null; reason: string | null;
+  channel: string | null; message: string | null; by_staff: string | null;
+  created_at: number; expires_at: number; closed_at: number | null; missing_since: number | null;
+}
+const HOUR = 3_600_000;
+export const getInvoice = (id: number) => db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as Invoice | undefined;
+const changed = (id: number) => { const i = getInvoice(id)!; bus.emit('invoice', i); return i; };
+
+export function createInvoice(user: string, usd: number, price: number): Invoice {
+  const script = config.ltcAddress && addressScript(config.ltcAddress, config.network);
+  if (!script) throw new UserError('Deposits are not set up yet.');
+  if (getUser(user)?.frozen) throw new UserError('Your account is frozen. Contact staff.');
+  if (isLocked(user)) throw new UserError('This account is being recovered. Open Safekey in the wallet channel.');
+  if (usd < config.minDeposit) throw new UserError(`The minimum deposit is ${formatUsd(config.minDeposit)}.`);
+  const now = Date.now();
+  return db.transaction(() => {
+    const mine = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND (created_at > ? OR status IN ('open','checking','review'))`).all(user, now - 24 * HOUR) as Invoice[];
+    const open = mine.find((i) => i.status === 'open' && i.expires_at > now);
+    if (open) throw new UserError(`You already have an open deposit${open.channel ? `: <#${open.channel}>` : ''}. Pay or cancel it first.`);
+    if (mine.length >= 10) throw new UserError('Too many deposits today. Contact staff.');
+    const base = usdToLtc(usd, price);
+    for (let tries = 0; tries < 200; tries++) {
+      const ltc = base + randomInt(1, 10_000 * (1 + Math.floor(tries / 20))); // about one cent
+      if (db.prepare('SELECT 1 FROM invoices WHERE ltc = ?').get(ltc)) continue;
+      const id = db.prepare(`INSERT INTO invoices(user_id, usd, ltc, price, address, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`)
+        .run(user, usd, ltc, price, config.ltcAddress, now, now + config.invoiceMinutes * 60_000).lastInsertRowid;
+      return getInvoice(Number(id))!;
+    }
+    throw new UserError('Too many deposits of this amount. Try a slightly different amount.');
+  })();
+}
+export const setInvoiceChannel = (id: number, channel: string, message: string) =>
+  void db.prepare('UPDATE invoices SET channel = ?, message = ? WHERE id = ?').run(channel, message, id);
+
+export function cancelInvoice(id: number, user: string): Invoice {
+  if (!db.prepare(`UPDATE invoices SET status = 'cancelled', closed_at = ? WHERE id = ? AND user_id = ? AND status IN ('open','expired')`).run(Date.now(), id, user).changes)
+    throw new UserError('This deposit can no longer be cancelled.');
+  return changed(id);
+}
+
+/** Accepts a transaction ID, or an explorer link that contains one. */
+export function readTxid(text: string): string {
+  const found = text.trim().match(/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/i);
+  if (!found) throw new UserError('That is not a transaction ID. It has 64 letters and numbers. Your wallet shows it in the payment details, sometimes as "TXID" or "hash".');
+  return found[0].toLowerCase();
+}
+const taken = (txid: string, vout: number) => !!db.prepare('SELECT 1 FROM used_outputs WHERE txid = ? AND vout = ?').get(txid, vout)
+  || !!db.prepare(`SELECT 1 FROM invoices WHERE txid = ? AND vout = ? AND status IN ('checking','paid')`).get(txid, vout);
+
+/** Ties a payment to an invoice, or says why not. */
+function claim(id: number, user: string, tx: Tx, livePrice: number | null): Invoice {
+  return db.transaction(() => {
+    const inv = getInvoice(id)!;
+    if (inv.user_id !== user || (inv.status !== 'open' && inv.status !== 'expired')) throw new UserError('This deposit was already submitted or closed.');
+    const script = addressScript(inv.address, config.network);
+    const ours = tx.vout.map((o, vout) => ({ ...o, vout })).filter((o) => o.scriptpubkey === script && Number.isSafeInteger(o.value) && o.value > 0);
+    if (!ours.length) throw new UserError('This transaction does not pay our address. Check that you copied the right one.');
+    const mined = tx.status.confirmed && tx.status.block_time ? tx.status.block_time * 1000 : null;
+    if (mined && mined < inv.created_at - 2 * HOUR) throw new UserError('This payment is older than your invoice, so it cannot be used here.');
+    const free = ours.filter((o) => !taken(tx.txid, o.vout));
+    if (!free.length) throw new UserError('This transaction was already used for a deposit.');
+
+    const exact = free.find((o) => o.value === inv.ltc);
+    const late = (mined ?? Date.now()) > inv.expires_at;
+    // An amount that another invoice asked for belongs to that invoice.
+    const out = exact ?? free.filter((o) => !db.prepare('SELECT 1 FROM invoices WHERE ltc = ?').get(o.value)).sort((a, b) => b.value - a.value)[0];
+    if (!out) throw new UserError('This payment belongs to another deposit.');
+    if (late && livePrice === null) throw new Error('late payment needs the live price');
+    const credit = exact && !late ? inv.usd : ltcToUsd(out.value, late ? livePrice! : inv.price);
+    if (credit < CENT) throw new UserError('This payment is too small to count.');
+    db.prepare(`UPDATE invoices SET status = ?, txid = ?, vout = ?, received = ?, credit = ?, reason = ?, closed_at = NULL, missing_since = NULL WHERE id = ?`)
+      .run(exact && !late ? 'checking' : 'review', tx.txid, out.vout, out.value, credit, !exact ? 'amount' : late ? 'late' : null, id);
+    return getInvoice(id)!;
+  })();
+}
+
+/** Credits a checked payment once it has enough confirmations. Safe to repeat. */
+function settle(inv: Invoice, tx: Tx, tip: number): boolean {
+  const out = tx.vout[inv.vout!];
+  if (!out || out.value !== inv.received || out.scriptpubkey !== addressScript(inv.address, config.network)) throw new Error('payment does not match');
+  const conf = tx.status.confirmed && tx.status.block_height ? tip - tx.status.block_height + 1 : 0;
+  const need = tx.vin.some((i) => i.is_coinbase) ? Math.max(100, config.confirmations) : config.confirmations;
+  if (conf < need) return false;
+  const done = db.transaction(() => {
+    if (!db.prepare(`UPDATE invoices SET status = 'paid', closed_at = ? WHERE id = ? AND status = 'checking'`).run(Date.now(), inv.id).changes) return false;
+    db.prepare('INSERT INTO used_outputs(txid, vout) VALUES (?, ?)').run(inv.txid, inv.vout); // unique: a second credit fails here
+    transfer('external', currentOwner(inv.user_id), inv.credit!, 'deposit', `${inv.txid}:${inv.vout}`);
+    return true;
+  })();
+  if (done) changed(inv.id);
+  return done;
+}
+
+const busy = new Set<number>();
+/** The player says "I paid". Checks the blockchain, then credits, waits for confirmations, or asks staff. */
+export async function submitPayment(id: number, user: string, text: string): Promise<Invoice> {
+  const txid = readTxid(text), inv = getInvoice(id);
+  if (!inv || inv.user_id !== user) throw new UserError('This is not your deposit.');
+  if (inv.status !== 'open' && inv.status !== 'expired') throw new UserError('This deposit was already submitted or closed.');
+  if (busy.has(id)) throw new UserError('Still checking. Wait a moment.');
+  busy.add(id);
+  try {
+    let tx: Tx | null, tip: number;
+    try { [tx, tip] = await Promise.all([getTx(txid), getTip()]); } catch (e) {
+      console.error('Deposit check:', (e as Error).message);
+      throw new UserError('The blockchain cannot be checked right now. Your payment is safe. Submit it again in a few minutes.');
+    }
+    if (!tx) throw new UserError(`This transaction was not found on Litecoin ${config.network}. If you just paid, wait a minute and submit again.`);
+    const claimed = claim(id, user, tx, Date.now() > inv.expires_at - 60_000 ? await getPrice() : null);
+    if (claimed.status === 'review' || !settle(claimed, tx, tip)) changed(id);
+    return getInvoice(id)!;
+  } finally { busy.delete(id); }
+}
+
+/** Staff decide a payment that did not match. A credited one still has to confirm. */
+export function decideInvoice(id: number, staff: string, credit: boolean): Invoice {
+  db.transaction(() => {
+    const inv = getInvoice(id);
+    if (!inv || inv.status !== 'review') throw new UserError('This deposit was already decided.');
+    if (credit && taken(inv.txid!, inv.vout!)) throw new UserError('This transaction was already used for another deposit.');
+    db.prepare('UPDATE invoices SET status = ?, by_staff = ?, closed_at = ? WHERE id = ?').run(credit ? 'checking' : 'rejected', staff, credit ? null : Date.now(), id);
+  })();
+  return changed(id);
+}
+/** Other invoices waiting on the same payment: someone is claiming money that is not theirs. */
+export const rivals = (inv: Invoice) => (db.prepare(`SELECT user_id FROM invoices WHERE txid = ? AND vout = ? AND id != ? AND user_id != ?`)
+  .all(inv.txid, inv.vout, inv.id, inv.user_id) as { user_id: string }[]).map((r) => r.user_id);
+
+/** Follows submitted payments until they confirm, and closes invoices nobody paid. */
+export async function processInvoices(now = Date.now()) {
+  for (const i of db.prepare(`UPDATE invoices SET status = 'expired', closed_at = ? WHERE status = 'open' AND expires_at < ? RETURNING id`).all(now, now) as { id: number }[]) changed(i.id);
+  const waiting = db.prepare(`SELECT * FROM invoices WHERE status = 'checking'`).all() as Invoice[];
+  if (!waiting.length) return;
+  const tip = await getTip();
+  for (const inv of waiting) {
+    try {
+      const tx = await getTx(inv.txid!);
+      if (tx) {
+        if (inv.missing_since) db.prepare('UPDATE invoices SET missing_since = NULL WHERE id = ?').run(inv.id);
+        settle(inv, tx, tip);
+      } else if (!inv.missing_since) db.prepare('UPDATE invoices SET missing_since = ? WHERE id = ?').run(now, inv.id);
+      else if (now - inv.missing_since > 2 * HOUR) {
+        db.prepare(`UPDATE invoices SET status = 'rejected', reason = 'gone', closed_at = ? WHERE id = ?`).run(now, inv.id);
+        changed(inv.id);
+      }
+    } catch (e) { console.error(`Deposit #${inv.id}:`, (e as Error).message); }
+  }
+}
+export async function startInvoices() {
+  for (;;) {
+    try { await processInvoices(); } catch (e) { console.error('Deposit check:', (e as Error).message); }
+    await new Promise((r) => setTimeout(r, 30_000));
+  }
+}

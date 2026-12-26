@@ -1,5 +1,5 @@
 import {
-  AttachmentBuilder, ChannelType, Client, Events, GatewayIntentBits, MessageFlags, OAuth2Scopes, PermissionFlagsBits as P, PermissionsBitField,
+  AttachmentBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits, MessageFlags, OAuth2Scopes, PermissionFlagsBits as P, PermissionsBitField,
   SlashCommandBuilder, type ButtonInteraction, type ChatInputCommandInteraction, type Guild, type GuildMember,
   type Interaction, type ModalSubmitInteraction, type RepliableInteraction, type StringSelectMenuInteraction, type TextChannel,
 } from 'discord.js';
@@ -7,12 +7,13 @@ import QRCode from 'qrcode';
 import { bus } from '../bus.ts';
 import { config } from '../config.ts';
 import { db, getSetting, setSetting } from '../db.ts';
-import { balance, ensureUser, getUser, history, isLocked, UserError } from '../ledger.ts';
-import { depositAddress } from '../ltc/address.ts';
+import { balance, currentOwner, ensureUser, getUser, history, isLocked, UserError } from '../ledger.ts';
+import { cancelInvoice, createInvoice, decideInvoice, getInvoice, setInvoiceChannel, submitPayment } from '../invoices.ts';
+import { getPrice } from '../ltc/price.ts';
 import { enqueue, getMatch, issueKey, leaveQueue, openMatchOf, queueCounts, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
-import { formatLtc, parseLtc } from '../money.ts';
+import { formatLtc, formatUsd, ltcAmount, parseUsd } from '../money.ts';
 import { leaderboard, player, report } from '../report.ts';
-import { closeWithdrawal, getWithdrawal, requestWithdrawal } from '../withdrawals.ts';
+import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel } from '../withdrawals.ts';
 import { issueAdminKey } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
 import * as ui from './ui.ts';
@@ -41,6 +42,7 @@ export const commands = [
 /** Channel names people see. The key is what the database remembers. */
 export const NAMES: Record<string, string> = {
   arena: '🎮 Arena', play: '🎮・play', wallet: '💰・wallet', matches: '🎲・matches', results: '📢・results', leaderboard: '🏆・leaderboard',
+  deposits: '📥 Deposits', payouts: '📤 Withdrawals',
   staff: '🛡️ Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', withdrawals: '📤・withdrawals', reports: '📈・reports',
 };
 const OLD_NAMES: Record<string, string> = { arena: 'Arena', staff: 'Arena Staff' };
@@ -61,6 +63,25 @@ export async function startBot() {
   const quiet = <T extends object>(m: T) => ({ ...m, flags: MessageFlags.Ephemeral as const });
   const say = (i: RepliableInteraction, content: string) => i.reply(quiet({ content }));
 
+  const makeCategory = async (guild: Guild, key: string) => {
+    const c = await guild.channels.create({ name: NAMES[key]!, type: ChannelType.GuildCategory });
+    setSetting(`ch:${key}`, c.id);
+    return c.id;
+  };
+  /** One private channel per payment: only the player, staff and the bot can see it. */
+  async function openRoom(guild: Guild, key: 'deposits' | 'payouts', name: string, user: string): Promise<TextChannel> {
+    const role = getSetting('staffRole');
+    if (!role) throw new UserError('The bot is not set up yet. An administrator has to run /setup.');
+    const parent = (await channel(key))?.id ?? await makeCategory(guild, key);
+    if (guild.channels.cache.filter((c) => c.parentId === parent).size >= 50) throw new UserError('All payment channels are in use. Try again later.');
+    const talk = [P.ViewChannel, P.SendMessages, P.AttachFiles];
+    return guild.channels.create({
+      name, type: ChannelType.GuildText, parent,
+      permissionOverwrites: [{ id: guild.id, deny: [P.ViewChannel] }, { id: user, allow: talk }, { id: role, allow: talk }, { id: guild.members.me!.id, allow: [...talk, P.EmbedLinks, P.ManageChannels] }],
+    });
+  }
+  const dollars = (i: ModalSubmitInteraction) => { try { return parseUsd(i.fields.getTextInputValue('amount')); } catch (e) { throw new UserError((e as Error).message); } };
+
   /** Creates whatever is missing, so it is safe to run again. */
   async function setup(guild: Guild) {
     const me = guild.members.me!;
@@ -78,9 +99,7 @@ export async function startBot() {
     const category = async (key: string) => {
       const old = await channel(key);
       if (old) { await rename(old, key); return old.id; }
-      const c = await guild.channels.create({ name: NAMES[key]!, type: ChannelType.GuildCategory });
-      setSetting(`ch:${key}`, c.id);
-      return c.id;
+      return makeCategory(guild, key);
     };
     const text = async (key: string, parent: string, topic: string, permissionOverwrites: typeof staffOnly | typeof readOnly, panel?: object) => {
       const old = await channel(key);
@@ -96,10 +115,12 @@ export async function startBot() {
     };
     const arena = await category('arena');
     await text('play', arena, 'Find an opponent', readOnly, ui.lobbyPanel());
-    await text('wallet', arena, 'Deposit and withdraw LTC', readOnly, ui.walletPanel());
+    await text('wallet', arena, 'Deposit and withdraw', readOnly, ui.walletPanel());
     await text('matches', arena, 'Your private match threads appear here', staffThreads);
     await text('results', arena, 'Automatic match reports', readOnly);
     await text('leaderboard', arena, 'Players with the most wins', readOnly, ui.leaderboardCard(leaderboard()));
+    await category('deposits');
+    await category('payouts');
     const staff = await category('staff');
     await text('fraud-alerts', staff, 'Flagged matches and held payouts', staffOnly);
     await text('withdrawals', staff, 'Withdrawals to pay', staffOnly);
@@ -119,7 +140,7 @@ export async function startBot() {
     }
     if (i.commandName === 'profile') return i.reply(quiet(ui.profileCard(player(i.user.id)!)));
     if (i.commandName === 'leaderboard') return i.reply(quiet(ui.leaderboardCard(leaderboard())));
-    if (i.commandName === 'balance') return say(i, `Your balance is **${formatLtc(balance(i.user.id))}**.`);
+    if (i.commandName === 'balance') return say(i, `Your balance is **${formatUsd(balance(i.user.id))}**.`);
     needStaff(i);
     if (i.commandName === 'report') {
       const days = i.options.getInteger('days') ?? 1;
@@ -164,18 +185,25 @@ export async function startBot() {
         const label = { release: 'Winner paid', refund: 'Both refunded', freeze: 'Both refunded and frozen' }[a];
         return i.update({ ...ui.fraudCard(m), content: `${label} by <@${me}>`, components: [], allowedMentions: { parse: [] } });
       }
+      case 'inv': return invoiceButton(i, a, Number(b));
+      case 'wdr': {
+        const w = getWithdrawal(Number(b));
+        if (!w || w.channel !== i.channelId || w.status === 'requested' || (w.user_id !== me && !isStaff(i))) throw new UserError('This channel cannot be closed yet.');
+        await i.deferUpdate();
+        return i.channel?.delete();
+      }
       case 'wd': {
         needStaff(i);
         if (a === 'paid') return i.showModal(ui.paidModal(b));
         const w = closeWithdrawal(Number(b), me, null);
-        return i.update({ content: `Rejected by <@${me}>. ${formatLtc(w.amount)} was returned.`, components: [], allowedMentions: { parse: [] } });
+        return i.update({ content: `Rejected by <@${me}>. ${formatUsd(w.amount)} was returned.`, components: [], allowedMentions: { parse: [] } });
       }
     }
   }
 
   async function wallet(i: ButtonInteraction, what: string) {
     const me = i.user.id;
-    if (what === 'balance') return say(i, `Your balance is **${formatLtc(balance(me))}**.`);
+    if (what === 'balance') return say(i, `Your balance is **${formatUsd(balance(me))}**.`);
     if (what === 'safekey') return i.reply(quiet(isLocked(me) || hasSafekey(me) ? ui.safekeyMenu(isLocked(me)) : ui.safekeyReply(createSafekey(me))));
     if (what === 'replacekey') return i.showModal(ui.replaceKeyModal());
     if (what === 'recover') return i.showModal(ui.recoverModal());
@@ -183,30 +211,75 @@ export async function startBot() {
     if (what === 'withdraw') return i.showModal(ui.withdrawModal());
     if (what === 'history') {
       const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff' };
-      return say(i, history(me).map((h) => `<t:${Math.floor(h.at / 1000)}:d> ${names[h.kind] ?? h.kind}: **${h.dst === me ? '+' : '-'}${formatLtc(h.amount)}**`).join('\n') || 'No activity yet.');
+      return say(i, history(me).map((h) => `<t:${Math.floor(h.at / 1000)}:d> ${names[h.kind] ?? h.kind}: **${h.dst === me ? '+' : '-'}${formatUsd(h.amount)}**`).join('\n') || 'No activity yet.');
     }
-    if (!config.ltcXpub) throw new UserError('Deposits are not set up yet.');
-    const address = depositAddress(me);
-    const png = await QRCode.toBuffer(`litecoin:${address}`, { width: 320, margin: 2 });
-    return i.reply(quiet({
-      content: `Send **${config.network === 'testnet' ? 'testnet ' : ''}LTC only** to your personal address:\n\`\`\`\n${address}\n\`\`\`Minimum ${formatLtc(config.minDeposit)}. Smaller payments are not credited. Credited after ${config.confirmations} confirmations.`,
-      files: [new AttachmentBuilder(png, { name: 'deposit.png' })],
-    }));
+    if (!config.ltcAddress) throw new UserError('Deposits are not set up yet.');
+    return i.showModal(ui.depositModal());
+  }
+
+  async function invoiceButton(i: ButtonInteraction, what: string, id: number) {
+    const v = getInvoice(id);
+    if (!v) throw new UserError('This deposit no longer exists.');
+    if (what === 'credit' || what === 'reject') {
+      needStaff(i);
+      decideInvoice(id, i.user.id, what === 'credit');
+      return i.update({ content: `${what === 'credit' ? `Credited ${formatUsd(v.credit!)}, once it is confirmed,` : 'Rejected'} by <@${i.user.id}>`, components: [], allowedMentions: { parse: [] } });
+    }
+    if (what === 'close') {
+      if (v.channel !== i.channelId || ['open', 'checking', 'review'].includes(v.status) || (v.user_id !== i.user.id && !isStaff(i))) throw new UserError('This channel cannot be closed yet.');
+      await i.deferUpdate();
+      return i.channel?.delete();
+    }
+    if (v.user_id !== i.user.id) throw new UserError('Only the player who made this deposit can do that.');
+    if (what === 'submit') return i.showModal(ui.txidModal(id));
+    if (what === 'amount') return say(i, ltcAmount(v.ltc)); // alone in a message, so a phone copies just this
+    if (what === 'address') return say(i, v.address);
+    if (what === 'cancel') return i.reply(quiet({ content: 'Cancel this deposit? Do not cancel if you already sent the payment.', components: [ui.row(ui.btn(`inv:cancelyes:${id}`, '✖️', 'Yes, cancel', ButtonStyle.Danger))] }));
+    if (what === 'cancelyes') {
+      cancelInvoice(id, i.user.id);
+      await i.update({ content: 'Cancelled.', components: [] });
+      if (v.channel === i.channelId) return i.channel?.delete();
+    }
   }
 
   async function select(i: StringSelectMenuInteraction) {
     const game = i.customId.split(':')[1] as Game;
     const stake = Number(i.values[0]);
     const m = enqueue(i.user.id, game, stake);
-    return i.update({ content: m ? 'Opponent found. Your private thread is opening in the matches channel.' : `Looking for a ${ui.GAME[game]} opponent (${stake ? formatLtc(stake) : 'free'}). You will be pinged. The search ends after 10 minutes.`, components: [] });
+    return i.update({ content: m ? 'Opponent found. Your private thread is opening in the matches channel.' : `Looking for a ${ui.GAME[game]} opponent (${stake ? formatUsd(stake) : 'free'}). You will be pinged. The search ends after 10 minutes.`, components: [] });
   }
 
   async function modal(i: ModalSubmitInteraction) {
     if (i.customId === 'withdraw') {
-      let amount: number;
-      try { amount = parseLtc(i.fields.getTextInputValue('amount')); } catch (e) { throw new UserError((e as Error).message); }
-      const id = requestWithdrawal(i.user.id, i.fields.getTextInputValue('address'), amount);
-      return say(i, `Withdrawal #${id} for ${formatLtc(amount)} was sent to staff. You will get a DM when it is paid.`);
+      const amount = dollars(i);
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      const id = requestWithdrawal(i.user.id, i.fields.getTextInputValue('address'), amount, await getPrice());
+      // The money is already reserved and staff know, so a missing channel must not look like a failure.
+      const room = await openRoom(i.guild!, 'payouts', `📤・withdraw-${id}`, i.user.id).catch((e) => { console.error('Withdrawal channel:', e.message); return null; });
+      if (!room) return i.editReply(`Withdrawal #${id} for ${formatUsd(amount)} was sent to staff. You will get a DM when it is paid.`);
+      const msg = await room.send({ content: `<@${i.user.id}>`, ...ui.withdrawalStatus(getWithdrawal(id)!) });
+      setWithdrawalChannel(id, room.id, msg.id);
+      if (getWithdrawal(id)!.status !== 'requested') await msg.edit(ui.withdrawalStatus(getWithdrawal(id)!));
+      return i.editReply(`Your withdrawal is here: <#${room.id}>`);
+    }
+    if (i.customId === 'deposit') {
+      const amount = dollars(i);
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      const v = createInvoice(i.user.id, amount, await getPrice());
+      try {
+        const room = await openRoom(i.guild!, 'deposits', `📥・deposit-${v.id}`, i.user.id);
+        const png = await QRCode.toBuffer(`litecoin:${v.address}?amount=${ltcAmount(v.ltc)}`, { width: 320, margin: 2 });
+        const msg = await room.send({ content: `<@${i.user.id}>`, ...ui.invoiceCard(v), files: [new AttachmentBuilder(png, { name: 'pay.png' })] });
+        setInvoiceChannel(v.id, room.id, msg.id);
+        await msg.pin().catch(() => {});
+        return i.editReply(`Your payment details are here: <#${room.id}>`);
+      } catch (e) { cancelInvoice(v.id, i.user.id); throw e; }
+    }
+    if (i.customId.startsWith('txid:')) {
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      const v = await submitPayment(Number(i.customId.split(':')[1]), i.user.id, i.fields.getTextInputValue('txid'));
+      return i.editReply(v.status === 'paid' ? `✅ ${formatUsd(v.credit!)} was added. Your balance is **${formatUsd(balance(i.user.id))}**.`
+        : v.status === 'checking' ? '⏳ Your payment is real and matches. It is added after it confirms.' : '🛡️ Your payment was found, but staff have to check it.');
     }
     if (i.customId === 'replacekey') return i.reply(quiet(ui.safekeyReply(replaceSafekey(i.user.id, i.fields.getTextInputValue('key')))));
     if (i.customId === 'recover') {
@@ -263,13 +336,39 @@ export async function startBot() {
     const t = await inThread(m, ui.resultCard(m));
     if (t) setTimeout(() => void t.edit({ locked: true, archived: true }).catch(() => {}), 5 * 60_000);
   }));
-  bus.on('deposit:pending', (d) => void dm(d.userId, `We see your deposit of ${formatLtc(d.amount)}. It will be credited after ${config.confirmations} confirmations.`));
-  bus.on('deposit:credited', (d) => void dm(d.userId, `Your deposit of ${formatLtc(d.amount)} was credited. Balance: ${formatLtc(balance(d.userId))}.`));
+  /** Updates the card in a payment channel and, if something is worth a ping, says so below it. */
+  const updateRoom = async (room: string | null, message: string | null, card: { embeds: object[]; components: object[] }, ping?: string) => {
+    const c = room ? (await client.channels.fetch(room).catch(() => null)) as TextChannel | null : null;
+    if (!c || !message) return false;
+    await c.messages.edit(message, { ...card, attachments: [] } as object);
+    if (ping) await c.send(ping);
+    return true;
+  };
+  bus.on('invoice', safely(async (v) => {
+    if (v.status === 'review') await (await channel('withdrawals'))?.send(ui.reviewCard(v));
+    if (v.status === 'cancelled') return;
+    const owner = currentOwner(v.user_id);
+    const text = v.status === 'paid' ? `✅ <@${owner}> **${formatUsd(v.credit!)}** was added to your account. Your balance is **${formatUsd(balance(owner))}**.`
+      : v.status === 'rejected' ? `<@${v.user_id}> This deposit was not accepted.` : v.status === 'expired' ? `<@${v.user_id}> The time to pay is over.` : undefined;
+    const shown = await updateRoom(v.channel, v.message, ui.invoiceCard(v), text);
+    if (v.status === 'paid' && (!shown || owner !== v.user_id)) await dm(owner, `Your deposit of ${formatUsd(v.credit!)} was added. Balance: ${formatUsd(balance(owner))}.`);
+  }));
   bus.on('withdrawal:requested', safely(async ({ id, notes }) => (await channel('withdrawals'))?.send(ui.withdrawalCard(getWithdrawal(id)!, notes))));
 
-  bus.on('withdrawal:closed', (w) => void dm(w.userId, w.txid
-    ? `Your withdrawal of ${formatLtc(w.amount)} was sent. Transaction: ${w.txid}`
-    : `Your withdrawal of ${formatLtc(w.amount)} was rejected and returned to your balance.`));
+  bus.on('withdrawal:closed', safely(async ({ id }) => {
+    const w = getWithdrawal(id)!;
+    const text = w.txid ? `Your withdrawal of ${formatUsd(w.amount)} was sent: ${formatLtc(w.ltc)}. Transaction: ${w.txid}` : `Your withdrawal of ${formatUsd(w.amount)} was rejected and returned to your balance.`;
+    if (!await updateRoom(w.channel, w.message, ui.withdrawalStatus(w), `<@${w.user_id}> ${text}`)) await dm(w.user_id, text);
+  }));
+  /** Finished payment channels are removed after a day. The record stays in the database. */
+  const sweep = safely(async () => {
+    const old = Date.now() - DAY;
+    for (const table of ['invoices', 'withdrawals'])
+      for (const r of db.prepare(`SELECT id, channel FROM ${table} WHERE channel IS NOT NULL AND closed_at < ? AND status NOT IN ('open','checking','review','requested') LIMIT 20`).all(old) as { id: number; channel: string }[]) {
+        try { await (await client.channels.fetch(r.channel))?.delete(); } catch (e) { if ((e as { code?: number }).code !== 10003) { console.error('Could not remove a payment channel:', (e as Error).message); continue; } } // 10003: already gone
+        db.prepare(`UPDATE ${table} SET channel = NULL WHERE id = ?`).run(r.id);
+      }
+  });
   bus.on('recovery', safely(async (r) => {
     const text = {
       pending: `<@${r.newId}> is recovering <@${r.oldId}> with its safekey.`,
@@ -278,7 +377,7 @@ export async function startBot() {
       denied: `Recovery of <@${r.oldId}> by <@${r.newId}> was denied.`,
     }[r.status];
     if (r.status === 'pending') await dm(r.oldId, 'Someone used the safekey of your arena account to move it to another Discord account. If this was not you, open the wallet channel, press **Safekey**, then **This was not me**.');
-    if (r.status === 'done') await dm(r.newId, `Your account was recovered. Balance: ${formatLtc(balance(r.newId))}. Create a new safekey in the wallet channel.`);
+    if (r.status === 'done') await dm(r.newId, `Your account was recovered. Balance: ${formatUsd(balance(r.newId))}. Create a new safekey in the wallet channel.`);
     if (r.status === 'denied') await dm(r.newId, 'Staff denied your account recovery.');
     await (await channel('fraud-alerts'))?.send({ content: text, allowedMentions: { parse: [] } });
   }));
@@ -310,6 +409,8 @@ export async function startBot() {
       console.log(`Discord bot online as ${c.user.tag} in ${guild.name}`);
       daily();
       setInterval(daily, 60_000);
+      sweep();
+      setInterval(sweep, 10 * 60_000);
       refreshBoard();
       setInterval(refreshBoard, 2 * 60_000);
     } catch (e) {

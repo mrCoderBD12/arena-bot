@@ -28,4 +28,5 @@ pm2 save >/dev/null
 sleep 6
 pm2 logs arena --lines 12 --nostream
 echo
+grep -q "^LTC_ADDRESS=." .env || echo "Deposits are off. Turn them on with: npm run address -- YOUR_LITECOIN_ADDRESS"
 echo "Done. You can close this terminal. Now run /setup in Discord to refresh the buttons."

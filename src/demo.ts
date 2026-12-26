@@ -6,6 +6,7 @@ process.env.DB_PATH = ':memory:';
 process.env.LTC_NETWORK = 'testnet';
 process.env.PUBLIC_URL = `http://localhost:${process.env.PORT || 3000}`;
 process.env.JOIN_MINUTES = '60';
+process.env.LTC_ADDRESS = '';
 const { config } = await import('./config.ts');
 const { ensureUser, transfer } = await import('./ledger.ts');
 const { db } = await import('./db.ts');

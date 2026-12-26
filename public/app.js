@@ -8,7 +8,7 @@ const svg = (tag, attrs = {}, ...kids) => {
 };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
-const ltc = (n) => `${(n / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} LTC`;
+const usd = (n) => { const a = Math.abs(n), f = String(a % 1e6).padStart(6, '0').replace(/0+$/, '').padEnd(2, '0'); return `${n < 0 ? '-' : ''}$${Math.floor(a / 1e6).toLocaleString('en-US')}.${f}`; };
 
 let ws, s, skew = 0, picked = null, retry = 0, toastTimer;
 
@@ -71,7 +71,7 @@ const game = () => s.chess || s.ludo;
 
 function render() {
   show('match');
-  $('meta').textContent = `${s.game === 'chess' ? 'Chess' : 'Ludo'} · ${s.stake ? `winner gets ${ltc(s.payout)}` : 'free practice'}`;
+  $('meta').textContent = `${s.game === 'chess' ? 'Chess' : 'Ludo'} · ${s.stake ? `winner gets ${usd(s.payout)}` : 'free practice'}`;
   player($('foe'), 1 - s.seat); player($('me'), s.seat);
   const keepFocus = document.activeElement?.dataset?.id;
   if (s.game === 'chess') chess(); else ludo();
@@ -118,7 +118,7 @@ function status() {
     sub = s.winner !== null && s.winner !== s.seat ? s.reason.replace('opponent', 'you') : s.reason;
     sub = sub[0].toUpperCase() + sub.slice(1) + '.';
     if (s.stake) sub += s.status === 'held' ? ' The payout is on hold while staff review this match.'
-      : s.winner === null || s.status === 'refunded' ? ' Your stake was refunded.' : s.winner === s.seat ? ` ${ltc(s.payout)} was added to your balance.` : '';
+      : s.winner === null || s.status === 'refunded' ? ' Your stake was refunded.' : s.winner === s.seat ? ` ${usd(s.payout)} was added to your balance.` : '';
   } else if (s.status === 'waiting') { main = `Waiting for ${s.names[1 - s.seat]}`; sub = ' '; }
   else {
     const mine = game().turn === s.seat;
@@ -145,7 +145,7 @@ function controls() {
       add('Roll dice', () => send({ t: 'roll' }), 'primary', !(s.ludo.turn === s.seat && s.ludo.phase === 'roll'));
     }
     if (s.chess) add(s.chess.drawOffer === 1 - s.seat ? 'Accept draw' : s.chess.drawOffer === s.seat ? 'Draw offered' : 'Offer draw', () => send({ t: 'draw' }), s.chess.drawOffer === 1 - s.seat ? 'primary' : '', s.chess.drawOffer === s.seat);
-    add('Resign', async () => { if (await ask(s.stake ? `Resign and lose your ${ltc(s.stake)} stake?` : 'Resign this match?', [{ label: 'Keep playing', value: '', primary: true }, { label: 'Resign', value: 'y' }]) === 'y') send({ t: 'resign' }); });
+    add('Resign', async () => { if (await ask(s.stake ? `Resign and lose your ${usd(s.stake)} stake?` : 'Resign this match?', [{ label: 'Keep playing', value: '', primary: true }, { label: 'Resign', value: 'y' }]) === 'y') send({ t: 'resign' }); });
   }
   box.replaceChildren(...out);
 }
