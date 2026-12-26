@@ -57,6 +57,17 @@ test('/setup turns the first version into three sections without losing a channe
   assert.equal(commands.length, new Set(commands.map((c) => c.name)).size);
 });
 
+test('possible chess cheating pings staff in fraud-alerts, and its button freezes only the winner', async () => {
+  const a = player(), b = player(); M.enqueue(a, 'chess', 1e6); const m = M.enqueue(b, 'chess', 1e6)!, posts = at('fraud-alerts').log, before = posts.length;
+  db.prepare('INSERT INTO flags(match_id, code, score, detail, at) VALUES (?, ?, ?, ?, ?)').run(m.id, 'ENGINE_MATCHES', 70, `<@${m.p1}> over their last 4 matches`, 1);
+  db.prepare(`UPDATE matches SET status = 'held', winner = 1, reason = 'checkmate', risk = 70, ended_at = ? WHERE id = ?`).run(Date.now(), m.id);
+  bus.emit('match:flagged', m.id); await until('alert', () => posts.length > before);
+  const p = posts.at(-1); assert.equal(p.content, '<@&staff>'); assert.deepEqual(p.allowedMentions, { roles: ['staff'] }); assert.match(JSON.stringify(p), /Possible chess cheating.*over their last 4 matches.*On hold until you decide/);
+  assert.match((await act(a, 'button', `held:freeze-winner:${m.id}`)).said, /Only staff/);
+  assert.match((await act('boss', 'button', `held:freeze-winner:${m.id}`, {}, true)).said, /winner frozen/);
+  assert.equal(L.getUser(m.p1)!.frozen, 1); assert.equal(L.getUser(m.p0)!.frozen, 0); assert.equal(L.balance(m.p0), 10e6); assert.deepEqual(L.audit(), []);
+});
+
 test('a tournament from /tournament to the prizes', async () => {
   const [a, b, c, out] = [player(), player(), player(), player()] as [string, string, string, string];
   const o = { title: 'Friday *Cup*', mode: 'duo', map: 'Erangel', starts_in: '2h', fee: '2', prizes: '5, 1', kill_prize: '0.10', slots: 10 };

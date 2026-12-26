@@ -139,9 +139,10 @@ const views = {
   },
   review: () => [
     flush(el('h2', '', 'Payouts on hold'), table(['Match', 'Result', 'Why', ''], d.held.map((m) => [
-      two(`${GAME[m.game]} ${m.id}`, `${usd(m.stake)} each`), two(`${m.n0} vs ${m.n1}`, result(m)), el('span', '', ...m.flags.map((f) => two(f.detail, `${f.code}, risk +${f.score}`))),
+      two(`${GAME[m.game]} ${m.id}`, `${usd(m.stake)} each`), two(`${m.n0} vs ${m.n1}`, result(m)), el('span', '', ...m.flags.map((f) => two(f.detail.replaceAll(`<@${m.p0}>`, m.n0).replaceAll(`<@${m.p1}>`, m.n1), `${f.code}, risk +${f.score}`))),
       acts(act('Pay winner', 'release', m.id, { text: `Pay ${m.winner ? m.n1 : m.n0}?` }), act('Refund both', 'refund', m.id, { text: `Return ${usd(m.stake)} to both players?` }),
-        act('Refund and freeze', 'freeze-both', m.id, { text: 'Refund both players and freeze both accounts?', danger: true })),
+        m.flags.some((f) => f.code.startsWith('ENGINE')) ? act('Refund, freeze winner', 'freeze-winner', m.id, { text: `Refund both players and freeze ${m.winner ? m.n1 : m.n0}?\nThe other player keeps playing.`, danger: true })
+          : act('Refund and freeze', 'freeze-both', m.id, { text: 'Refund both players and freeze both accounts?', danger: true })),
     ]), 'Nothing to review. Suspicious matches are held here before anyone is paid.')),
     flush(el('h2', '', 'Account recoveries'), table(['Old account', 'New account', 'Status', ''], openRecoveries().map((r) => [
       two(r.old_name, r.old_id), two(r.new_name, r.new_id), r.status === 'disputed' ? two(tag('Needs a decision', 'warn'), 'The old account objected, or one is frozen') : two(tag('Waiting'), `Completes ${when(r.ready_at)}`),

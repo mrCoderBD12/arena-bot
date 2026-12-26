@@ -180,7 +180,7 @@ export function clearDatabase(admin: string): string {
   db.transaction(() => {
     // Bans outlive a clear. Accounts closed by a recovery are not bans.
     const frozen = db.prepare('SELECT id, name, username, note, created_at FROM users WHERE frozen = 1 AND moved_to IS NULL AND id NOT LIKE \'removed-%\'').all() as { id: string; name: string }[];
-    for (const t of ['flags', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'invoices', 'entries', 'tournaments', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
+    for (const t of ['flags', 'chess_checks', 'chess_totals', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'invoices', 'entries', 'tournaments', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
       db.prepare(`DELETE FROM ${t}`).run();
     db.prepare('UPDATE users SET moved_to = NULL').run();
     db.prepare('DELETE FROM users').run();

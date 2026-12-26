@@ -48,6 +48,8 @@ export const config = {
 
   /** Payouts whose risk score reaches this are held until staff decide. */
   holdScore: num('FRAUD_HOLD_SCORE', 60, 1, 1000),
+  /** Path of Stockfish. Empty: look in the usual places. */
+  chessEngine: env('CHESS_ENGINE'),
   ipSalt: env('IP_SALT'),
 
   /** Wait before a safekey recovery completes, so the old account can object. */

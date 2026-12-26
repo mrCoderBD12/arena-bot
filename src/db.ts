@@ -71,6 +71,16 @@ CREATE TABLE IF NOT EXISTS moves (
   PRIMARY KEY (match_id, n)
 );
 
+-- What the chess engine thinks of each position, and the sums per player once a match is fully checked.
+CREATE TABLE IF NOT EXISTS chess_checks (
+  match_id TEXT NOT NULL REFERENCES matches(id), ply INTEGER NOT NULL,
+  best TEXT NOT NULL, cp INTEGER NOT NULL, second INTEGER, PRIMARY KEY (match_id, ply)
+);
+CREATE TABLE IF NOT EXISTS chess_totals (
+  match_id TEXT NOT NULL REFERENCES matches(id), seat INTEGER NOT NULL,
+  n INTEGER NOT NULL, hits INTEGER NOT NULL, loss REAL NOT NULL, PRIMARY KEY (match_id, seat)
+);
+
 CREATE TABLE IF NOT EXISTS match_keys (
   match_id TEXT NOT NULL REFERENCES matches(id), seat INTEGER NOT NULL,
   key_hash TEXT NOT NULL UNIQUE,
@@ -158,6 +168,7 @@ function addColumn(table: string, name: string, type: string): boolean {
   return true;
 }
 addColumn('users', 'moved_to', 'TEXT REFERENCES users(id)'); // the account a recovered user moved to
+addColumn('matches', 'checked', 'INTEGER NOT NULL DEFAULT 0'); // compared with the chess engine
 addColumn('users', 'username', 'TEXT'); // Discord @name; "name" is the display name
 addColumn('users', 'note', `TEXT NOT NULL DEFAULT ''`); // private staff note
 addColumn('users', 'last_seen', 'INTEGER');

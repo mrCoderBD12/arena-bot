@@ -14,6 +14,10 @@ fi
 
 echo "==> Installing"
 npm ci --no-fund --no-audit
+if [ ! -x /usr/games/stockfish ] && ! command -v stockfish >/dev/null && command -v apt-get >/dev/null && [ "$(id -u)" = 0 ]; then
+  echo "==> Installing Stockfish, for the chess cheat check"
+  { apt-get install -y -qq stockfish || { apt-get update -qq && apt-get install -y -qq stockfish; }; } >/dev/null 2>&1 || echo "Could not install Stockfish. The bot runs without the chess engine check."
+fi
 echo "==> Backing up the database"
 npm run -s backup
 

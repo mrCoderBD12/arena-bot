@@ -96,11 +96,23 @@ A player without a safekey gets one by DM when they accept the terms, or with th
 | Same IP address used by both players | 60 |
 | Same pair plays 5+ staked matches in 24 hours | 30 |
 | One of that pair wins 80% or more | 40 |
-| Very even chess move times | 45 |
+| Winner's chess moves match the engine | 70 |
+| Loser's chess moves match the engine | 10 |
 | Loss after fewer than 8 actions | 35 |
 | Discord account under 7 days old | 20 |
 
-At 60 or more the payout is held for staff. Change it with `FRAUD_HOLD_SCORE`. There is no chess engine comparison yet.
+At 60 or more the payout is held for staff. Change it with `FRAUD_HOLD_SCORE`.
+
+### Chess engine check
+
+Stockfish looks at every position while people play, in the background and with the lowest priority. `update.sh` installs it. Without it, the bot runs as before and only this check is off.
+
+- **What counts:** moves after the first 8 of each side, where there was a real choice and the game was not decided. Taking back, only moves and learned openings are left out.
+- **What is suspicious:** nearly always the engine's first choice, and almost no winning chance given away. One match is enough only with 22 or more such moves. Otherwise the last matches, at least three, are taken together.
+- **What happens:** staff get an alert in `#fraud-alerts`, and the payout is held if the winner is suspected. Nobody is banned automatically. If the loser is suspected, the honest winner is paid. Even move times are mentioned in the alert, but never raise one alone.
+- **Practice matches** count too, but there is no payout to hold.
+- **How the limits were chosen:** 348 real Lichess games (546 of the 696 sides were rated 2000 or more), none of which is flagged. In simulated runs of 15 matches, a strong honest player was flagged in fewer than 0.1% of runs, and someone who takes every move from an engine was found after about 5 matches. The games were mostly slower than 5+3, where people play better. If you set `CHESS_MINUTES` much higher, be more careful with alerts.
+- **What it cannot see:** someone who uses an engine only for a few moves, or a weak engine. That looks like a strong person, so the check stays quiet instead of accusing honest players.
 
 ## Before using real LTC
 

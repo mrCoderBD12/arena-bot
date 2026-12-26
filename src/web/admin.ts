@@ -61,7 +61,7 @@ export function adminRoutes(app: Express, { limited, secure, cookies }: Tools) {
     const id = String(rawId ?? ''), admin = res.locals.admin as string;
     const player = () => { if (!getUser(id)) throw new UserError('Player not found.'); return id; };
     switch (action) {
-      case 'release': case 'refund': case 'freeze-both': resolveHeld(id, action === 'freeze-both' ? 'freeze' : action); break;
+      case 'release': case 'refund': case 'freeze-winner': case 'freeze-both': resolveHeld(id, action === 'freeze-both' ? 'freeze' : action); break;
       case 'cancel': cancelMatch(id); break;
       case 'cancel-tournament': cancelTournament(Number(id), 'cancelled by staff'); break;
       case 'paid': closeWithdrawal(Number(id), admin, true, String(value ?? '')); break;

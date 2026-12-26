@@ -8,6 +8,7 @@ const { startInvoices } = await import('./invoices.ts');
 const { processRecoveries } = await import('./recovery.ts');
 const { purgeMatches, resumeClocks, tick } = await import('./matches.ts');
 const { processTournaments } = await import('./tournaments.ts');
+const { startChecks } = await import('./cheat.ts');
 const { startWeb } = await import('./web/server.ts');
 const { startBot } = await import('./discord/bot.ts');
 
@@ -28,5 +29,6 @@ setInterval(purgeMatches, 3_600_000);
 setInterval(processTournaments, 10_000);
 setInterval(processRecoveries, 30_000);
 void startInvoices();
+startChecks();
 if (config.ltcAddress) console.log(`Deposits go to ${config.ltcAddress} (${config.network})`);
 else console.warn('Deposits are off. Turn them on with: npm run address -- YOUR_LITECOIN_ADDRESS');

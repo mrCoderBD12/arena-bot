@@ -1,3 +1,4 @@
+import { cheatFlags } from './cheat.ts';
 import { config } from './config.ts';
 import { db } from './db.ts';
 import { formatUsd } from './money.ts';
@@ -29,18 +30,10 @@ export function inspect(m: Match): Flag[] {
     if (top / winners.length >= 0.8) add('ONE_SIDED_PAIR', 40, `One of them won ${top} of ${winners.length}`);
   }
 
-  const moves = db.prepare('SELECT seat, ms FROM moves WHERE match_id = ? ORDER BY n').all(m.id) as { seat: number; ms: number }[];
-  if (m.winner !== null && moves.length < 8) add('QUICK_LOSS', 35, `Match ended after only ${moves.length} actions`);
+  const moves = (db.prepare('SELECT COUNT(*) n FROM moves WHERE match_id = ?').get(m.id) as { n: number }).n;
+  if (m.winner !== null && moves < 8) add('QUICK_LOSS', 35, `Match ended after only ${moves} actions`);
 
-  if (m.game === 'chess' && m.winner !== null) {
-    // People speed up and slow down. A steady rhythm after the opening suggests a relayed engine.
-    const t = moves.filter((x) => x.seat === m.winner).slice(6).map((x) => x.ms);
-    if (t.length >= 15) {
-      const mean = t.reduce((a, b) => a + b, 0) / t.length;
-      const cv = Math.sqrt(t.reduce((a, b) => a + (b - mean) ** 2, 0) / t.length) / mean;
-      if (mean > 1500 && cv < 0.25) add('STEADY_TIMING', 45, `Winner's move times are unusually even (about ${(mean / 1000).toFixed(1)}s each)`);
-    }
-  }
+  if (m.game === 'chess') flags.push(...cheatFlags(m));
   for (const id of [m.p0, m.p1]) if (accountAge(id) < 7 * DAY) add('NEW_ACCOUNT', 20, `<@${id}> has a Discord account less than 7 days old`);
   return flags;
 }

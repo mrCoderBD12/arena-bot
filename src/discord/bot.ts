@@ -12,7 +12,7 @@ import { balance, currentOwner, ensureUser, getUser, history, isLocked, UserErro
 import { approveInvoice, cancelInvoice, createInvoice, getInvoice, rejectInvoice, setInvoiceChannel, submitPayment, type Invoice } from '../invoices.ts';
 import { getPending, getTip } from '../ltc/explorer.ts';
 import { getPrice } from '../ltc/price.ts';
-import { enqueue, getMatch, issueKey, leaveQueue, openMatchOf, queueCounts, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
+import { enqueue, flagsOf, getMatch, issueKey, leaveQueue, openMatchOf, queueCounts, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
 import { formatLtc, formatUsd, ltcAmount, parseUsd } from '../money.ts';
 import { leaderboard, player, report } from '../report.ts';
 import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel } from '../withdrawals.ts';
@@ -236,8 +236,8 @@ export async function startBot() {
       case 't': return tours.button(i);
       case 'held': {
         needStaff(i);
-        const m = resolveHeld(b, a as 'release' | 'refund' | 'freeze');
-        const label = { release: 'Winner paid', refund: 'Both refunded', freeze: 'Both refunded and frozen' }[a];
+        const m = resolveHeld(b, a as 'release' | 'refund' | 'freeze' | 'freeze-winner');
+        const label = { release: 'Winner paid', refund: 'Both refunded', freeze: 'Both refunded and frozen', 'freeze-winner': 'Both refunded, winner frozen' }[a];
         return i.update({ ...ui.fraudCard(m), content: `${label} by <@${me}>`, components: [], allowedMentions: { parse: [] } });
       }
       case 'inv': return invoiceButton(i, a, Number(b));
@@ -450,17 +450,23 @@ export async function startBot() {
     await t.send(ui.matchCard(m)); // the mention adds both players
   }));
   bus.on('match:started', safely((m) => inThread(m, { content: 'Both players joined. The match has started.' })));
+  /** Possible chess cheating pings staff. All other alerts just appear, as before. */
+  const alertStaff = async (m: Match) => {
+    const role = getSetting('staffRole'), card = ui.fraudCard(m), ping = role && flagsOf(m.id).some((f) => f.code.startsWith('ENGINE'));
+    await (await channel('fraud-alerts'))?.send(ping ? { ...card, content: `<@&${role}>`, allowedMentions: { roles: [role] } } : card);
+  };
+  bus.on('match:flagged', safely((id) => alertStaff(getMatch(id)!)));
   bus.on('match:ended', safely(async (e) => {
     const m = getMatch(e.id)!;
-    if (m.risk > 0) await (await channel('fraud-alerts'))?.send(ui.fraudCard(m));
+    if (m.risk > 0) await alertStaff(m);
     if (m.started_at) await (await gameChannel(m.game, 'results'))?.send(ui.resultCard(m));
     const t = await inThread(m, ui.resultCard(m));
-    if (t && m.status !== 'held') setTimeout(() => void t.edit({ locked: true, archived: true }).catch(() => {}), 5 * 60_000);
+    if (t && m.status !== 'held') setTimeout(() => void t.edit({ locked: true, archived: true }).catch(() => {}), 5 * 60_000).unref();
   }));
   bus.on('match:resolved', safely(async (m) => {
     await (await gameChannel(m.game, 'results'))?.send(ui.resultCard(m));
     const t = await inThread(m, ui.resultCard(m));
-    if (t) setTimeout(() => void t.edit({ locked: true, archived: true }).catch(() => {}), 5 * 60_000);
+    if (t) setTimeout(() => void t.edit({ locked: true, archived: true }).catch(() => {}), 5 * 60_000).unref();
   }));
   /** Updates the card in a payment channel and, if something is worth a ping, says so below it. */
   const updateRoom = async (room: string | null, message: string | null, card: { embeds: object[]; components: object[] }, ping?: string) => {

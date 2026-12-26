@@ -10,6 +10,8 @@ export interface Events {
   /** A held match was decided by staff. */
   'match:resolved': [Match];
   'match:update': [string];
+  /** The engine check found something after the match was already decided. */
+  'match:flagged': [string];
   'tournament': [{ id: number; what: 'changed' | 'closed' | 'room' | 'review' | 'done' | 'cancelled' }];
   /** Any change of a deposit after it was created. */
   'invoice': [Invoice];

@@ -200,12 +200,13 @@ function refund(m: Match, status: 'settled' | 'refunded') {
 }
 
 /** Staff decision on a held match. */
-export function resolveHeld(matchId: string, decision: 'release' | 'refund' | 'freeze'): Match {
+export function resolveHeld(matchId: string, decision: 'release' | 'refund' | 'freeze' | 'freeze-winner'): Match {
   const m = db.transaction(() => {
     const h = must(matchId);
     if (h.status !== 'held') throw new UserError('This match was already decided.');
     if (decision === 'release') pay(h); else refund(h, 'refunded');
     if (decision === 'freeze') for (const p of [h.p0, h.p1]) setFrozen(p, true);
+    if (decision === 'freeze-winner') setFrozen(h.winner === 0 ? h.p0 : h.p1, true);
     return must(matchId);
   })();
   bus.emit('match:resolved', m);
@@ -280,7 +281,7 @@ export function tick(now = Date.now()) {
 export function purgeMatches(now = Date.now()): number {
   const old = `SELECT id FROM matches WHERE status IN ('settled','refunded') AND ended_at < ${Math.floor(now - config.matchDays * 86_400_000)}`;
   return db.transaction(() => {
-    for (const t of ['moves', 'sessions', 'match_keys']) db.prepare(`DELETE FROM ${t} WHERE match_id IN (${old})`).run();
+    for (const t of ['moves', 'chess_checks', 'sessions', 'match_keys']) db.prepare(`DELETE FROM ${t} WHERE match_id IN (${old})`).run();
     return db.prepare(`UPDATE matches SET state = NULL WHERE state IS NOT NULL AND id IN (${old})`).run().changes;
   })();
 }

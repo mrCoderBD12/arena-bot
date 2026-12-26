@@ -146,17 +146,20 @@ export function resultCard(m: Match) {
 }
 
 export function fraudCard(m: Match) {
-  const held = m.status === 'held';
+  const held = m.status === 'held', flags = flagsOf(m.id), cheat = flags.some((f) => f.code.startsWith('ENGINE'));
   return {
-    embeds: [embed(held ? RED : AMBER, held ? '🚨  Payout on hold' : '⚠️  Match flagged', flagsOf(m.id).map((f) => `**${f.code}** (+${f.score}) ${f.detail}`).join('\n'))
+    embeds: [embed(held || cheat ? RED : AMBER, cheat ? '🚨  Possible chess cheating' : held ? '🚨  Payout on hold' : '⚠️  Match flagged', flags.map((f) => `**${f.code}** (+${f.score}) ${f.detail}`).join('\n')
+      + (cheat ? '\n\nThis is strong evidence, not proof. Look at the moves and the player\'s other matches before you decide.' : ''), cheat ? 'chess' : undefined)
       .addFields(
         { name: '🎮  Match', value: `${GAME[m.game]} \`${m.id}\`${m.thread_id ? ` <#${m.thread_id}>` : ''}`, inline: true },
         { name: '🪙  Stake', value: stakeText(m), inline: true },
         { name: '⚠️  Risk', value: String(m.risk), inline: true },
-        { name: '🏁  Result', value: m.winner === null ? 'Draw' : `<@${winnerId(m)}> won: ${m.reason}` })],
+        { name: '🏁  Result', value: m.winner === null ? `Draw: ${m.reason}` : `<@${winnerId(m)}> won: ${m.reason}` },
+        ...(cheat && m.stake ? [{ name: '💸  Payout', value: held ? 'On hold until you decide' : m.winner === null || m.status === 'refunded' ? 'Stakes were returned' : 'Already paid. To stop withdrawals, use `/freeze`.' }] : []))],
     components: held ? [row(
       btn(`held:release:${m.id}`, '💸', 'Pay winner', ButtonStyle.Success), btn(`held:refund:${m.id}`, '↩️', 'Refund both'),
-      btn(`held:freeze:${m.id}`, '🧊', 'Refund and freeze both', ButtonStyle.Danger))] : [],
+      cheat ? btn(`held:freeze-winner:${m.id}`, '🧊', 'Refund, freeze winner', ButtonStyle.Danger) : btn(`held:freeze:${m.id}`, '🧊', 'Refund and freeze both', ButtonStyle.Danger))] : [],
+    allowedMentions: { parse: [] },
   };
 }
 
