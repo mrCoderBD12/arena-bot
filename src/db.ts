@@ -200,7 +200,8 @@ SELECT u.name AS user, u.username, u.id AS user_id,
     WHEN EXISTS (SELECT 1 FROM recoveries r WHERE r.old_id = u.id AND r.status IN ('pending','disputed')) THEN 'locked'
     WHEN u.accepted_at IS NULL THEN 'new' ELSE 'active' END AS status,
   u.moved_to, u.note, u.created_at AS joined_at, u.last_seen
-FROM users u JOIN accounts a ON a.id = u.id LEFT JOIN safekeys s ON s.user_id = u.id;
+FROM users u JOIN accounts a ON a.id = u.id LEFT JOIN safekeys s ON s.user_id = u.id
+WHERE u.id NOT LIKE 'removed-%';
 `);
 
 export const getSetting = (key: string) =>

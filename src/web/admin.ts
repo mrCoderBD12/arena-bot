@@ -3,7 +3,7 @@ import { rm } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Express, Request, Response } from 'express';
-import { adjustBalance, adminLogin, adminLogout, adminOf, backupTo, clearDatabase, dashboard, log, playerDetail, playersCsv, setNote } from '../admin.ts';
+import { adjustBalance, adminLogin, adminLogout, adminOf, backupTo, clearDatabase, dashboard, log, playerDetail, playersCsv, removeUser, setNote } from '../admin.ts';
 import { getUser, UserError } from '../ledger.ts';
 import { cancelMatch, resolveHeld, setFrozen } from '../matches.ts';
 import { decideRecovery, issueSafekey, resetSafekey } from '../recovery.ts';
@@ -82,7 +82,16 @@ export function adminRoutes(app: Express, { limited, secure, cookies }: Tools) {
         return { ok: true, safekey: key }; // shown once, never logged or stored
       }
       case 'note': setNote(player(), String(value ?? '')); break;
-      case 'adjust': log(admin, `adjust ${id}: ${adjustBalance(player(), String(value ?? ''), String(reason ?? ''))}`); return undefined;
+      case 'add-money': case 'take-money': {
+        const usd = String(value ?? '').trim();
+        if (/^[+-]/.test(usd)) throw new UserError('Enter the amount without a plus or minus.');
+        log(admin, `balance of ${id}: ${adjustBalance(player(), (action === 'add-money' ? '' : '-') + usd, String(reason ?? ''))}`);
+        return undefined;
+      }
+      case 'remove-user':
+        if (value !== 'REMOVE') throw new UserError('Type REMOVE to confirm.');
+        log(admin, removeUser(player()));
+        return undefined;
       case 'approve': case 'deny': decideRecovery(Number(id), action === 'approve'); break;
       case 'clear': {
         if (value !== 'CLEAR') throw new UserError('Type CLEAR to confirm.');

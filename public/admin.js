@@ -74,8 +74,17 @@ const act = (label, action, id, ask, cls = ask.danger ? 'danger' : '') => button
     else toast(r.backup ? `Database cleared. Backup on the server: ${r.backup}` : 'Done.');
   } catch (e) { toast(e.message); }
   await load();
+  if (action === 'remove-user' && !d.players.rows.some((x) => x.user_id === id)) $('drawer').close();
   if ($('drawer').open) openPlayer($('drawer').dataset.id);
 }, cls);
+
+/** Add or take money. The current balance is in the question, so nobody has to look it up. */
+const money = (p) => {
+  const ask = (text, label) => ({ text: `${text}\nBalance now: ${usd(p.balance)}`, fields: [{ label, placeholder: '5', inputMode: 'decimal' }, { label: 'Reason, saved in the admin log', maxLength: 200 }] });
+  const take = act('Take money', 'take-money', p.user_id, { ...ask(`Take money from ${p.user}?`, 'Dollars to take'), danger: true });
+  take.disabled = !p.balance;
+  return [act('Add money', 'add-money', p.user_id, ask(`Add money to ${p.user}?${d.network === 'mainnet' ? '\nThis is real money you will owe. Cover it from your wallet.' : ''}`, 'Dollars to add')), take];
+};
 
 /* ---------- pages ---------- */
 
@@ -124,7 +133,7 @@ const views = {
     return [flush(
       table(['User', 'User ID', 'Safekey', ['Balance', 'right'], ['Won / lost / drawn', 'right'], 'Last seen', 'Status', ''], p.rows.map((x) => [
         two(x.user, x.username ? '@' + x.username : ''), copy(x.user_id), x.safekey ? el('span', 'mono', x.safekey.replaceAll('*', '•')) : el('span', 'soft', 'Not set'),
-        el('strong', 'num', usd(x.balance)), num(`${x.wins} / ${x.losses} / ${x.draws}`), ago(x.last_seen), status(x.status), button('Open', () => openPlayer(x.user_id)),
+        el('strong', 'num', usd(x.balance)), num(`${x.wins} / ${x.losses} / ${x.draws}`), ago(x.last_seen), status(x.status), acts(...(x.status === 'moved' ? [] : money(x)), button('Open', () => openPlayer(x.user_id))),
       ]), filter.q ? 'No player matches that search.' : 'No players yet. They appear after they first press a button in Discord.'),
       p.total > p.size ? el('div', 'pager', turn('Previous', -1, p.page === 0), el('span', '', `${p.page * p.size + 1} to ${last} of ${p.total}`), turn('Next', 1, last >= p.total)) : null)];
   },
@@ -191,10 +200,11 @@ async function openPlayer(id) {
     el('div', 'row', el('div', 'two', el('h1', '', p.user), el('span', 'soft', p.username ? '@' + p.username : 'No username yet')), el('div', 'acts', status(p.status), button('Close', () => box.close()))),
     el('dl', 'tiles', tile('Balance', usd(p.balance)), tile('Deposited', usd(p.deposited)), tile('Withdrawn', usd(p.withdrawn)), tile('Won / lost / drawn', `${p.wins} / ${p.losses} / ${p.draws}`), tile('Staked', usd(p.staked)), tile('Prizes', usd(p.won))),
     live && acts(
-      act('Change balance', 'adjust', id, { text: `Change the balance of ${p.user}${d.network === 'mainnet' ? '\nThis is real money you will owe. Cover it from your wallet.' : ''}`, fields: [{ label: 'Dollars to add. Use a minus to remove, such as -2.50', placeholder: '5', inputMode: 'text' }, { label: 'Reason, saved in the admin log', maxLength: 200 }] }),
+      ...money(p),
       act(p.safekey ? 'Issue new safekey' : 'Create safekey', 'new-safekey', id, { text: `Create a new safekey for ${p.user}?${p.safekey ? ' The old one stops working.' : ''}\nFirst make sure the real owner is asking.` }),
       p.safekey && act('Cancel safekey', 'reset-safekey', id, { text: `Cancel the safekey of ${p.user}? They can create a new one in Discord.`, danger: true }),
-      p.status === 'frozen' ? act('Unfreeze', 'unfreeze', id, { text: `Unfreeze ${p.user}?` }) : act('Freeze', 'freeze', id, { text: `Stop ${p.user} from playing and withdrawing?`, danger: true })),
+      p.status === 'frozen' ? act('Unfreeze', 'unfreeze', id, { text: `Unfreeze ${p.user}?` }) : act('Freeze', 'freeze', id, { text: `Stop ${p.user} from playing and withdrawing?`, danger: true }),
+      act('Remove user', 'remove-user', id, { text: `Remove ${p.user} for good?\n${p.balance ? `Their balance of ${usd(p.balance)} is deleted too.${d.network === 'mainnet' ? ' If it came from a real deposit, pay it out first.' : ''}\n` : ''}Their name, safekey and note are deleted. Finished matches stay as "Removed player". They can join again as a new player. To ban someone, use Freeze.`, danger: true, fields: [{ label: 'Type REMOVE to confirm', pattern: 'REMOVE' }] })),
     section('Account', list([
       ['User ID', copy(p.user_id)], ['Safekey', p.safekey ? `${p.safekey.replaceAll('*', '•')}, set ${when(p.safekey_at)}` : 'Not set'],
       ['Joined', when(p.joined_at)], ['Last seen', ago(p.last_seen)], ['Flagged matches', String(p.flagged)], ...(p.moved_to ? [['Moved to', copy(p.moved_to)]] : [])])),

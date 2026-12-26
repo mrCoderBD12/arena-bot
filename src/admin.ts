@@ -3,7 +3,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { config } from './config.ts';
 import { db, sha256 } from './db.ts';
-import { adjust, getUser, history, UserError } from './ledger.ts';
+import { adjust, balance, getUser, history, isLocked, UserError } from './ledger.ts';
+import { busy } from './recovery.ts';
 import { flagsOf, newKey, normalise, pretty, type Match } from './matches.ts';
 import { formatUsd, parseUsd } from './money.ts';
 import { daily, player, report, type Player } from './report.ts';
@@ -43,7 +44,7 @@ function players(search: string, sort: string, page: number) {
   const args = { q: likeOf(search), s: search };
   return {
     rows: db.prepare(`SELECT * FROM players WHERE ${where} ORDER BY ${SORTS[sort] ?? SORTS.balance}, user_id LIMIT ${PAGE} OFFSET @o`).all({ ...args, o: page * PAGE }) as Player[],
-    total: (db.prepare(`SELECT COUNT(*) n FROM (SELECT u.name user, u.username, u.id user_id  FROM users u) WHERE ${where}`).get(args) as { n: number }).n,
+    total: (db.prepare(`SELECT COUNT(*) n FROM (SELECT u.name user, u.username, u.id user_id  FROM users u WHERE u.id NOT LIKE 'removed-%') WHERE ${where}`).get(args) as { n: number }).n,
     page, size: PAGE,
   };
 }
@@ -55,7 +56,7 @@ export function dashboard(days: number, search: string, sort = 'balance', page =
   const { top: _top, ...totals } = report(Date.now() - days * 86_400_000, Date.now() + 1);
   return {
     network: config.network, totals, daily: daily(14),
-    counts: db.prepare(`SELECT (SELECT COUNT(*) FROM users) players, (SELECT COUNT(*) FROM users WHERE last_seen > @t) seen,
+    counts: db.prepare(`SELECT (SELECT COUNT(*) FROM users WHERE id NOT LIKE 'removed-%') players, (SELECT COUNT(*) FROM users WHERE last_seen > @t) seen,
       (SELECT COUNT(*) FROM matches WHERE status IN ('waiting','active')) live, (SELECT COUNT(*) FROM queue WHERE at > @q) queued`)
       .get({ t: Date.now() - days * 86_400_000, q: Date.now() - 600_000 }),
     held: held.map((m) => ({ ...publicMatch(m), flags: flagsOf(m.id) })),
@@ -87,7 +88,7 @@ export function playerDetail(id: string) {
       WHERE m.p0 = @id OR m.p1 = @id ORDER BY m.created_at DESC LIMIT 20`).all({ id }) as Match[]).map(publicMatch),
     // Other accounts seen on the same browser or IP address: the first thing to check for cheating.
     linked: db.prepare(`SELECT u.id, u.name, MAX(b.device = a.device) device FROM logins a JOIN logins b ON b.user_id != a.user_id AND (b.device = a.device OR b.ip_hash = a.ip_hash)
-      JOIN users u ON u.id = b.user_id WHERE a.user_id = ? GROUP BY u.id LIMIT 20`).all(id),
+      JOIN users u ON u.id = b.user_id WHERE a.user_id = ? AND u.id NOT LIKE 'removed-%' GROUP BY u.id LIMIT 20`).all(id),
   };
 }
 
@@ -105,6 +106,31 @@ export function adjustBalance(id: string, text: string, reason: string): string 
   adjust(id, minus ? -amount : amount, randomBytes(8).toString('hex'));
   return `${minus ? 'removed' : 'added'} ${formatUsd(amount)}: ${reason.trim().slice(0, 200)}`;
 }
+
+/**
+ * Removes a player. Their finished matches and payments go to a nameless account, because the results of
+ * other players and the money ledger depend on them. If the person comes back, they start as a new player.
+ */
+export const removeUser = db.transaction((id: string): string => {
+  const u = getUser(id);
+  if (!u || id.startsWith('removed-')) throw new UserError('Player not found.');
+  if (u.moved_to) throw new UserError('This account was moved by a recovery and stays closed.');
+  if (u.frozen) throw new UserError('This player is frozen. Removing them would lift the ban, because they could join again. Unfreeze them first if you want that.');
+  if (isLocked(id) || db.prepare(`SELECT 1 FROM recoveries WHERE new_id = ? AND status IN ('pending','disputed')`).get(id)) throw new UserError('A recovery of this account is running. Decide that first.');
+  if (busy(id)) throw new UserError('This player still has an open match, tournament or withdrawal. Finish or cancel it first.');
+  if (db.prepare(`SELECT 1 FROM invoices WHERE user_id = ? AND status IN ('open','checking','review')`).get(id)) throw new UserError('This player still has an unfinished deposit. Approve or reject it first.');
+  const left = balance(id), gone = `removed-${randomBytes(6).toString('hex')}`;
+  if (left) adjust(id, -left, randomBytes(8).toString('hex'));
+  db.prepare(`INSERT INTO users(id, name, frozen, created_at) VALUES (?, 'Removed player', 1, ?)`).run(gone, Date.now());
+  db.prepare('INSERT INTO accounts(id) VALUES (?)').run(gone);
+  db.prepare(`UPDATE invoices SET status = 'rejected' WHERE user_id = ? AND status IN ('expired','cancelled')`).run(id); // stop looking for late payments
+  for (const t of ['queue', 'safekeys']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
+  for (const [t, c] of [['matches', 'p0'], ['matches', 'p1'], ['transfers', 'src'], ['transfers', 'dst'], ['logins', 'user_id'], ['deposits', 'user_id'], ['invoices', 'user_id'],
+    ['withdrawals', 'user_id'], ['entries', 'user_id'], ['recoveries', 'old_id'], ['recoveries', 'new_id'], ['users', 'moved_to']]) db.prepare(`UPDATE ${t} SET ${c} = ? WHERE ${c} = ?`).run(gone, id);
+  db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  return `removed ${u.name} (${id})${left ? ` with ${formatUsd(left)}` : ''}`;
+});
 
 /** Every player, for Excel or Google Sheets. */
 export function playersCsv(): string {
@@ -153,7 +179,7 @@ export function clearDatabase(admin: string): string {
   backupTo(file);
   db.transaction(() => {
     // Bans outlive a clear. Accounts closed by a recovery are not bans.
-    const frozen = db.prepare('SELECT id, name, username, note, created_at FROM users WHERE frozen = 1 AND moved_to IS NULL').all() as { id: string; name: string }[];
+    const frozen = db.prepare('SELECT id, name, username, note, created_at FROM users WHERE frozen = 1 AND moved_to IS NULL AND id NOT LIKE \'removed-%\'').all() as { id: string; name: string }[];
     for (const t of ['flags', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'invoices', 'entries', 'tournaments', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
       db.prepare(`DELETE FROM ${t}`).run();
     db.prepare('UPDATE users SET moved_to = NULL').run();

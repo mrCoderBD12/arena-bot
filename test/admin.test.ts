@@ -135,6 +135,26 @@ test('player table, notes, hand-made balance changes, safekey issue and CSV', as
   for (const s of ['user', 'joined', 'seen', 'wins', 'deposited', 'flagged', 'x; DROP TABLE users']) A.dashboard(1, '', s, 1);
 });
 
+test('removing a player keeps the ledger and the results of others, and a return is a fresh start', async () => {
+  const { player: row, leaderboard } = await import('../src/report.ts'), I = await import('../src/invoices.ts'), T = await import('../src/tournaments.ts');
+  const a = player(), b = player(), run = () => { M.enqueue(a, 'chess', 1_000_000); return M.enqueue(b, 'chess', 1_000_000)!; };
+  const m = run(); assert.throws(() => A.removeUser(a), /open match/); assert.equal(L.balance(a), 4_000_000, 'a refusal changes nothing');
+  for (const s of [0, 1] as const) { M.login(M.issueKey(m.id, s ? m.p1 : m.p0), 'rip' + s, 'rdev' + s); M.join(m.id, s, (s ? 'b' : 'a').repeat(32)); }
+  M.act(m.id, m.p0 === a ? 1 : 0, { t: 'resign' }); if (M.getMatch(m.id)!.status === 'held') M.resolveHeld(m.id, 'release');
+  const key = R.createSafekey(a), wins = row(b)!.losses, money = L.balance(a), before = A.dashboard(1, '').counts as any; assert.ok(money > 5_000_000);
+  M.setFrozen(a, true); assert.throws(() => A.removeUser(a), /lift the ban/); M.setFrozen(a, false);
+  const t = T.createTournament({ title: 'x', map: 'Livik', mode: 'solo', startsIn: 7_200_000, fee: 0, prizes: [1], killPrize: 0 }); T.joinTournament(t.id, a, 'n', 'pub1234'); assert.throws(() => A.removeUser(a), /open match, tournament/); T.cancelTournament(t.id, 'x');
+  config.ltcAddress ||= 'tltc1qpyysjzgfpyysjzgfpyysjzgfpyysjzgfc0nfpw';
+  const v = I.createInvoice(a, 5_000_000, 80_000_000); assert.throws(() => A.removeUser(a), /unfinished deposit/); I.cancelInvoice(v.id, a);
+  assert.match(A.removeUser(a), /with \$/); assert.deepEqual(L.audit(), []); assert.deepEqual(db.pragma('foreign_key_check'), []);
+  assert.equal(L.getUser(a), undefined); assert.equal(row(a), undefined); assert.equal(I.getInvoice(v.id)!.status, 'rejected');
+  assert.throws(() => A.removeUser(a), /not found/); assert.throws(() => R.startRecovery(b, key), /not valid/);
+  assert.equal(row(b)!.losses, wins, 'the opponent keeps the result'); assert.match(JSON.stringify(A.playerDetail(b).matches), /Removed player/);
+  const d = A.dashboard(1, 'Removed'); assert.equal(d.players.total, 0); assert.equal(d.players.rows.length, 0); assert.equal((A.dashboard(1, '').counts as any).players, before.players - 1);
+  assert.ok(!JSON.stringify([leaderboard('chess'), A.playersCsv()]).includes('removed-'));
+  L.ensureUser(a, a); const again = row(a)!; assert.equal(again.balance + again.wins + again.deposited, 0); assert.equal(again.status, 'new'); assert.equal(again.safekey, null);
+});
+
 test('every Discord button has an emoji and no custom ID repeats in a panel', async () => {
   const ui = await import('../src/discord/ui.ts');
   const { NAMES } = await import('../src/discord/bot.ts');

@@ -58,7 +58,7 @@ export function disputeRecovery(oldId: string) {
 }
 
 /** Money still tied up in a match or withdrawal would later return to the old account, so wait for it. */
-const busy = (user: string) =>
+export const busy = (user: string) =>
   !!db.prepare(`SELECT 1 FROM matches WHERE status IN ('waiting','active','held') AND (p0 = ? OR p1 = ?)`).get(user, user)
   || !!db.prepare(`SELECT 1 FROM withdrawals WHERE status = 'requested' AND user_id = ?`).get(user)
   || !!db.prepare(`SELECT 1 FROM entries e JOIN tournaments t ON t.id = e.tournament_id WHERE e.user_id = ? AND e.status = 'in' AND t.status IN ('open','closed','review')`).get(user);

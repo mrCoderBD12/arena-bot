@@ -70,7 +70,9 @@ After an update, run `/setup` in Discord once to add new channels and refresh bu
 
 ## Player database
 
-The panel's **Players** page lists each user with user ID, safekey, balance, record and status. Open a player for full history, linked accounts (same browser or IP), a staff note and balance changes, or export everything as CSV. The same rows are in the database as a view: `SELECT * FROM players;`
+**Add money** and **Take money** change a balance. Each needs a reason, which is saved in the admin log. **Remove user** deletes the name, safekey, note and balance. Finished matches and payments stay under "Removed player", because other players' results and the ledger need them. The person can join again as a new player, so use **Freeze** for a ban.
+
+The panel's **Players** page lists each user with user ID, safekey, balance, record and status. Open a player for full history, linked accounts (same browser or IP), a staff note and **Remove user**, or export everything as CSV. The same rows are in the database as a view: `SELECT * FROM players;`
 
 Safekeys are stored as a hash, so the panel shows only the last 4 characters. If a player loses theirs, use **Issue new safekey**: the new key is shown once.
 

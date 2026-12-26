@@ -30,7 +30,7 @@ export function report(from: number, to: number) {
   const kind = (k: string) => sum(`SELECT SUM(amount) s FROM transfers WHERE kind = '${k}' AND at >= ? AND at < ?`);
   const count = (where: string) => sum(`SELECT COUNT(*) s FROM matches WHERE ${where} AND ended_at >= ? AND ended_at < ?`);
   const top = db.prepare(`SELECT CASE winner WHEN 0 THEN p0 ELSE p1 END id, COUNT(*) wins FROM matches
-    WHERE winner IS NOT NULL AND status = 'settled' AND ended_at >= ? AND ended_at < ? GROUP BY 1 ORDER BY 2 DESC LIMIT 5`).all(from, to) as { id: string; wins: number }[];
+    WHERE CASE winner WHEN 0 THEN p0 ELSE p1 END NOT LIKE 'removed-%' AND winner IS NOT NULL AND status = 'settled' AND ended_at >= ? AND ended_at < ? GROUP BY 1 ORDER BY 2 DESC LIMIT 5`).all(from, to) as { id: string; wins: number }[];
   return {
     chess: count(`game = 'chess' AND status != 'refunded'`), ludo: count(`game = 'ludo' AND status != 'refunded'`),
     refunded: count(`status = 'refunded'`), flagged: count('risk > 0'),
