@@ -68,6 +68,19 @@ This backs up the database, downloads the newest code, installs it, and runs the
 
 After an update, run `/setup` in Discord once to add new channels and refresh buttons and names. It keeps names you changed yourself.
 
+`/setup` also sets the permissions of the bot's own channels, and leaves rules for other roles and channels it did not make alone:
+
+| Channels | Players | Arena Staff |
+|---|---|---|
+| rules, wallet, play, results, leaderboards | Read | Read |
+| announcements | Read | Write, ping everyone |
+| chat | Write, no pictures or link previews | Write, delete messages |
+| commands, media, help | Write, send pictures | Write, delete messages |
+| Staff section | Hidden | Read and write |
+| Deposit and withdrawal channels | Only their own | Read and write |
+
+**Channel backup:** `/setup` first saves every channel to `backups/` and sends the administrator the file. If that fails, nothing is changed. `/backup` does only this. The file has names, sections, order, topics, permissions and the newest 200 messages of each text channel, but no pictures, threads or voice chats. Discord sends other people's text only if **Message Content Intent** is on in the Developer Portal. `/restore` takes such a file, makes deleted channels again and puts names, order and permissions back. It deletes nothing and does not post old messages. Run `/setup` afterwards.
+
 ## Player database
 
 **Add money** and **Take money** change a balance. Each needs a reason, which is saved in the admin log. **Remove user** deletes the name, safekey, note and balance. Finished matches and payments stay under "Removed player", because other players' results and the ledger need them. The person can join again as a new player, so use **Freeze** for a ban.

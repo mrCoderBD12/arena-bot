@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
 Object.assign(process.env, { DB_PATH: ':memory:', LTC_NETWORK: 'testnet', DISCORD_TOKEN: 'x', GUILD_ID: 'g' });
-const { Client } = await import('discord.js');
+const { Client, PermissionFlagsBits: P, PermissionsBitField } = await import('discord.js');
 Client.prototype.login = async function () { return 'x'; };
 const { startBot, NAMES, commands } = await import('../src/discord/bot.ts');
 const { db, getSetting, setSetting } = await import('../src/db.ts');
@@ -13,14 +14,16 @@ const client = await startBot() as any, rooms = new Map<string, any>(); let n = 
 const json = (m: any) => { m.embeds?.forEach((e: any) => e.toJSON()); m.components?.forEach((c: any) => c.toJSON()); return m; };
 const make = (o: any) => {
   const r: any = { ...o, id: `c${++n}`, parentId: o.parent ?? null, posts: new Map<string, any>(), log: [] as any[] };
+  const own = (l: any[] = []) => new Map(l.map((x) => [x.id, { id: x.id, type: x.type, allow: new PermissionsBitField(x.allow ?? 0n), deny: new PermissionsBitField(x.deny ?? 0n) }]));
+  r.permissionOverwrites = { cache: own(o.permissionOverwrites), sets: 0, set: async (l: any[]) => { if (r.locked) throw new Error('Missing Access'); r.permissionOverwrites.cache = own(l); r.permissionOverwrites.sets++; } }; r.rawPosition = n; r.type ??= 0;
   r.setName = async (x: string) => { r.name = x; }; r.setParent = async (p: string) => { r.parentId = p; };
   r.send = async (m: any) => { json(m); const id = `m${++n}`; r.posts.set(id, m); r.log.push(m); return { id, pin: async () => {}, delete: async () => {} }; };
-  r.messages = { edit: async (id: string, m: any) => { assert.ok(r.posts.has(id)); r.posts.set(id, json(m)); }, delete: async (id: string) => { r.posts.delete(id); }, fetch: async (id: string) => ({ edit: async (m: any) => r.posts.set(id, json(m)) }) };
+  r.messages = { edit: async (id: string, m: any) => { assert.ok(r.posts.has(id)); r.posts.set(id, json(m)); }, delete: async (id: string) => { r.posts.delete(id); }, fetch: async (id: any) => typeof id === 'object' ? new Map(id.before ? [] : [...r.posts].reverse().map(([k, m]) => [k, { id: k, author: { id: m.by ?? 'bot', username: m.by ?? 'bot' }, createdTimestamp: 1, pinned: false, content: m.content ?? '', embeds: [], attachments: new Map() }])) : !r.posts.has(id) ? Promise.reject(new Error('gone')) : ({ edit: async (m: any) => r.posts.set(id, json(m)) }) };
   r.threads = { create: async (o: any) => { const t = make(o); t.isThread = () => true; r.log.push(t); return t; } };
   rooms.set(r.id, r); return r;
 };
 client.channels = { fetch: async (id: string) => rooms.get(id) ?? null }; client.users = { send: async () => {} }; client.user = { id: 'bot' };
-const guild = { id: 'g', members: { me: { id: 'bot' } }, roles: { create: async () => ({ id: 'staff' }), fetch: async () => ({ id: 'staff' }) }, channels: { create: async (o: any) => make(o), setPositions: async (p: any[]) => { sorted.push(p); } } };
+const guild: any = { id: 'g', name: 'Test', features: [], members: { me: { id: 'bot', permissions: { has: () => true } } }, roles: { cache: new Map(['g', 'staff', 'vip'].map((id) => [id, { id, name: id, permissions: new PermissionsBitField(), color: 0 }])), create: async () => ({ id: 'staff' }), fetch: async () => ({ id: 'staff' }) }, channels: { create: async (o: any) => make(o), fetch: async () => new Map([...rooms].filter(([, r]) => !r.isThread)), edit: async (id: string, o: any) => { const r = rooms.get(id); Object.assign(r, { name: o.name, topic: o.topic, ...('parent' in o && { parentId: o.parent }) }); await r.permissionOverwrites.set(o.permissionOverwrites); }, setPositions: async (p: any[]) => { sorted.push(p); } } };
 client.guilds = { fetch: async () => guild };
 const at = (key: string) => rooms.get(getSetting(`ch:${key}`)!);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -55,6 +58,49 @@ test('/setup turns the first version into three sections without losing a channe
   for (const g of ['ludo', 'chess'] as const) { const [x, y] = [player(0), player(0)]; M.enqueue(x, g, 0); M.enqueue(y, g, 0); }
   await until('ludo thread', () => at('ludo-matches').log.length); await until('chess thread', () => old.matches.log.length === 2);
   assert.equal(commands.length, new Set(commands.map((c) => c.name)).size);
+});
+
+const can = (key: string, who: string, p: bigint) => { const o = at(key).permissionOverwrites.cache.get(who); return o?.allow.has(p) ? true : o?.deny.has(p) ? false : null; };
+test('community channels and the permissions of every channel', async () => {
+  for (const k of ['rules', 'announcements', 'chat', 'commands', 'media', 'help']) { assert.equal(at(k).parentId, at('community').id, k); assert.equal(can(k, 'g', P.ViewChannel), true); }
+  for (const k of ['rules', 'announcements', 'wallet', 'play', 'ludo-play', 'results', 'pubg-tournaments']) { assert.equal(can(k, 'g', P.SendMessages), false, k); assert.equal(can(k, 'bot', P.SendMessages), true, k); }
+  assert.equal(can('announcements', 'staff', P.SendMessages), true); assert.equal(can('announcements', 'staff', P.MentionEveryone), true);
+  for (const k of ['chat', 'commands', 'media', 'help']) { assert.equal(can(k, 'g', P.SendMessages), true); assert.equal(can(k, 'g', P.MentionEveryone), false); assert.equal(can(k, 'g', P.AttachFiles), k !== 'chat'); assert.equal(can(k, 'staff', P.ManageMessages), true); }
+  for (const k of ['staff', 'staff-chat', 'fraud-alerts', 'deposit-cards', 'withdrawals', 'pubg-staff', 'reports', 'deposits', 'payouts']) { assert.equal(can(k, 'g', P.ViewChannel), false, k); assert.equal(can(k, 'staff', P.ViewChannel), true, k); assert.equal(can(k, 'bot', P.ViewChannel), true, k); }
+  assert.match(JSON.stringify([...at('rules').posts.values()]), new RegExp(`Server rules.*<#${at('play').id}>.*<#${at('chat').id}>`)); assert.equal(at('rules').log.length, 1);
+  // A channel somebody opened by mistake is closed again. Rules for other roles stay, and nothing is sent when all is right.
+  const f = at('fraud-alerts'); f.permissionOverwrites.cache = new Map([['g', { id: 'g', type: 0, allow: new PermissionsBitField([P.ViewChannel, P.AddReactions]), deny: new PermissionsBitField() }], ['vip', { id: 'vip', type: 0, allow: new PermissionsBitField(P.ViewChannel), deny: new PermissionsBitField() }]]);
+  const own = make({ name: 'my own channel' }), sets = at('chat').permissionOverwrites.sets;
+  await act('boss', 'command', 'setup', {}, true);
+  assert.equal(can('fraud-alerts', 'g', P.ViewChannel), false); assert.equal(can('fraud-alerts', 'g', P.AddReactions), true); assert.equal(can('fraud-alerts', 'vip', P.ViewChannel), true);
+  assert.equal(at('chat').permissionOverwrites.sets, sets); assert.equal(own.permissionOverwrites.sets, 0, 'channels the bot did not make are left alone');
+  f.locked = true; f.permissionOverwrites.cache.delete('staff'); assert.match((await act('boss', 'command', 'setup', {}, true)).msg.content, /could not be set in: 🚨・fraud-alerts/); f.locked = false;
+  await act('boss', 'command', 'setup', {}, true); assert.equal(can('fraud-alerts', 'staff', P.ViewChannel), true); rooms.delete(own.id);
+});
+
+test('/backup saves every channel, /setup does it first, and /restore brings channels back', async () => {
+  assert.match((await act('u', 'command', 'backup')).said, /Only administrators/); assert.match((await act('u', 'command', 'restore')).said, /Only administrators/);
+  const own = make({ name: 'my own channel', topic: 'mine', permissionOverwrites: [{ id: 'g', type: 0, deny: P.ViewChannel }, { id: 'deleted-role', type: 0, allow: P.ViewChannel }] }), ticket = make({ name: 'deposit-1', parent: at('deposits').id });
+  own.posts.set('m0', { by: 'ann', content: 'hello' }); own.posts.set('m1', { by: 'ann', content: '' });
+  const r = await act('boss', 'command', 'backup', {}, true), path = r.msg.files[0].attachment, text = readFileSync(path, 'utf8'), b = JSON.parse(text);
+  assert.match(r.said, /Backup saved.*Message Content Intent/s); assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(b.channels.length, [...rooms.values()].filter((x) => !x.isThread).length); const saved = b.channels.find((c: any) => c.id === own.id);
+  assert.deepEqual(saved.messages.map((m: any) => m.text), ['hello', '']); assert.equal(saved.overwrites.length, 2); assert.equal(b.channels.find((c: any) => c.id === ticket.id).private, true);
+
+  const real = globalThis.fetch, chat = at('chat'), size = rooms.size; let body = text; globalThis.fetch = (async () => new Response(body)) as any;
+  try {
+    const go = () => act('boss', 'command', 'restore', { file: { url: 'https://x/y.json', size: 9 } }, true);
+    body = '{}'; assert.match((await go()).said, /not a channel backup/); body = text.replace('"id": "g"', '"id": "other"'); assert.match((await go()).said, /another server/); body = text;
+    rooms.delete(own.id); rooms.delete(chat.id); rooms.delete(ticket.id); at('media').name = 'broken'; at('media').permissionOverwrites.cache.clear();
+    const x = await go(); assert.match(x.said, /2 channels made again/); assert.equal(x.msg.files.length, 1, 'the state before a restore is saved too');
+    const again = [...rooms.values()].find((c) => c.name === 'my own channel'); assert.equal(again.topic, 'mine'); assert.deepEqual([...again.permissionOverwrites.cache.keys()], ['g']); assert.ok(again.permissionOverwrites.cache.get('g').deny.has(P.ViewChannel));
+    assert.notEqual(at('chat').id, chat.id); assert.equal(at('chat').parentId, at('community').id); assert.equal(can('chat', 'g', P.AttachFiles), false); assert.equal(at('media').name, NAMES.media); assert.equal(can('media', 'g', P.SendMessages), true);
+    assert.equal(rooms.size, size - 1, 'a finished payment channel does not come back'); rooms.delete(again.id);
+    // Without a backup, nothing is changed.
+    const list = guild.channels.fetch, before = rooms.size; rooms.delete(at('help').id); guild.channels.fetch = async () => { throw new Error('offline'); };
+    assert.match((await act('boss', 'command', 'setup', {}, true)).said, /nothing was changed/); assert.equal(rooms.size, before - 1); guild.channels.fetch = list;
+    await act('boss', 'command', 'setup', {}, true); assert.equal(rooms.size, before);
+  } finally { globalThis.fetch = real; }
 });
 
 test('possible chess cheating pings staff in fraud-alerts, and its button freezes only the winner', async () => {

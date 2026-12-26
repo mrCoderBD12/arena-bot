@@ -229,7 +229,7 @@ test('discord: commands and every card build', async () => {
   const { commands } = await import('../src/discord/bot.ts');
   const ui = await import('../src/discord/ui.ts');
   const { report } = await import('../src/report.ts');
-  assert.equal(commands.length, 10);
+  assert.equal(commands.length, 12);
   const cards: any[] = [ui.lobbyPanel('chess'), ui.walletPanel(), ui.rules(), ui.safekeyMenu(true), ui.safekeyMenu(false), ui.adminReply("A"), ui.stakePicker('chess'), ui.keyReply('AAAA-BBBB-CCCC'), ui.reportCard('x', report(0, Date.now() + 1)),
     ui.withdrawalCard({ id: 1, user_id: '1', address: 'x', amount: 5, status: 'requested', txid: null, ltc: 5, channel: null, message: null, staff_message: null, at: 0, closed_at: null }, [])];
   for (const m of db.prepare('SELECT * FROM matches').all() as any[]) { cards.push(ui.matchCard(m)); if (m.ended_at) cards.push(ui.resultCard(m)); if (m.risk) cards.push(ui.fraudCard(m)); }

@@ -53,6 +53,24 @@ export const lobbyPanel = (game: Game) => ({
   ],
 });
 
+/** The card in the rules channel. link turns a channel key into a mention. */
+export const serverRules = (link: (key: string) => string) => ({
+  embeds: [embed(AMBER, '📜  Server rules', [
+    '**1.**  Be respectful. No insults, hate, threats or adult content.',
+    '**2.**  No spam, advertising or invite links, also not by DM.',
+    '**3.**  Play fair. No chess engines, scripts, game hacks or agreed results. One account per person.',
+    '**4.**  You must be 18 or older, and playing for stakes must be legal where you live.',
+    '**5.**  Only pay in your own deposit channel. Staff never ask for money, your match key or your safekey by DM.',
+    '**6.**  Staff decide in disputes. Breaking the rules can freeze your account.',
+  ].join('\n'), 'terms').addFields(
+    { name: '🎮  Play', value: `${link('play')}\n${link('ludo-play')}\n${link('pubg-tournaments')}`, inline: true },
+    { name: '💰  Money', value: link('wallet'), inline: true },
+    { name: '🤝  Community', value: `${link('chat')}\n${link('media')}\n${link('help')}`, inline: true })],
+});
+export const commandsPanel = () => ({ embeds: [embed(VIOLET, '🎮  Bot commands', [
+  '`/balance`  Your balance', '`/profile`  Your stats', '`/leaderboard`  The best players', '`/result`  Send your PUBG result screenshot',
+].join('\n') + '\n\nType them here. Only you can see the answers.')] });
+
 export const walletPanel = () => ({
   embeds: [embed(VIOLET, '💰  Wallet', `Balances are in dollars and payments are in Litecoin. A deposit or withdrawal opens a private channel that only you and staff can see.${config.network === 'testnet' ? '\n\n🧪  **Test mode:** only testnet LTC works. Do not send real LTC.' : ''}`)
     .addFields(

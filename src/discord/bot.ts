@@ -1,6 +1,6 @@
 import {
   AttachmentBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits, MessageFlags, OAuth2Scopes, PermissionFlagsBits as P, PermissionsBitField,
-  SlashCommandBuilder, type ButtonInteraction, type ChatInputCommandInteraction, type Guild, type GuildMember,
+  OverwriteType, SlashCommandBuilder, type ButtonInteraction, type ChatInputCommandInteraction, type Guild, type GuildMember,
   type Interaction, type ModalSubmitInteraction, type RepliableInteraction, type StringSelectMenuInteraction, type TextChannel,
 } from 'discord.js';
 import { readFileSync } from 'node:fs';
@@ -19,6 +19,7 @@ import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel
 import { issueAdminKey, log } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
 import { pubgTop } from '../tournaments.ts';
+import { applyRules, backupChannels, readBackup, restoreChannels, type Rule } from './channels.ts';
 import { loadEmojis, skin } from './emoji.ts';
 import { pubg } from './pubg.ts';
 import * as ui from './ui.ts';
@@ -31,7 +32,10 @@ const NEEDED = [P.ManageChannels, P.ManageRoles, P.ViewChannel, P.SendMessages, 
 export const inviteUrl = (clientId: string) =>
   `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=${new PermissionsBitField(NEEDED).bitfield}&scope=${[OAuth2Scopes.Bot, OAuth2Scopes.ApplicationsCommands].join('+')}`;
 export const commands = [
-  new SlashCommandBuilder().setName('setup').setDescription('Create the arena channels').setDefaultMemberPermissions(P.Administrator),
+  new SlashCommandBuilder().setName('setup').setDescription('Back up all channels, then create what is missing and set permissions').setDefaultMemberPermissions(P.Administrator),
+  new SlashCommandBuilder().setName('backup').setDescription('Save every channel of this server in a file').setDefaultMemberPermissions(P.Administrator),
+  new SlashCommandBuilder().setName('restore').setDescription('Bring channels and permissions back from a backup file').setDefaultMemberPermissions(P.Administrator)
+    .addAttachmentOption((o) => o.setName('file').setDescription('The file from /backup or /setup').setRequired(true)),
   new SlashCommandBuilder().setName('admin').setDescription('Get a private link to the admin panel').setDefaultMemberPermissions(P.Administrator),
   new SlashCommandBuilder().setName('balance').setDescription('Show your balance'),
   new SlashCommandBuilder().setName('profile').setDescription('Show your stats and balance'),
@@ -59,13 +63,14 @@ export const commands = [
 
 /** Channel names people see. The key is what the database remembers. */
 export const NAMES: Record<string, string> = {
+  community: '📌 Digi Arena', rules: '📜・rules', announcements: '📣・announcements', chat: '💬・chat', commands: '🤖・commands', media: '📸・media', help: '🛟・help',
   home: '💰 Digi Arena Wallet', wallet: '💰・wallet',
   // The chess keys have no prefix, because these were the only game channels at first.
   arena: '♟️ Chess', play: '♟️・play-chess', matches: '⚔️・chess-matches', results: '📢・chess-results', leaderboard: '🏆・chess-leaderboard',
   ludo: '🎲 Ludo', 'ludo-play': '🎲・play-ludo', 'ludo-matches': '⚔️・ludo-matches', 'ludo-results': '📢・ludo-results', 'ludo-leaderboard': '🏆・ludo-leaderboard',
   pubg: '🔫 PUBG', 'pubg-tournaments': '🔫・tournaments', 'pubg-results': '📢・pubg-results', 'pubg-leaderboard': '🏆・pubg-leaderboard',
   deposits: '📥 Deposits', payouts: '📤 Withdrawals',
-  staff: '🛡️ Digi Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', 'pubg-staff': '🔫・pubg-staff', reports: '📈・reports',
+  staff: '🛡️ Digi Arena Staff', 'staff-chat': '💬・staff-chat', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', 'pubg-staff': '🔫・pubg-staff', reports: '📈・reports',
 };
 /** Names given by earlier versions. */
 const OLD_NAMES: Record<string, string[]> = {
@@ -89,8 +94,8 @@ export async function startBot() {
   const quiet = <T extends object>(m: T) => ({ ...m, ...('content' in m && typeof m.content === 'string' && { content: skin(m.content) }), flags: MessageFlags.Ephemeral as const });
   const say = (i: RepliableInteraction, content: string) => i.reply(quiet({ content }));
 
-  const makeCategory = async (guild: Guild, key: string) => {
-    const c = await guild.channels.create({ name: NAMES[key]!, type: ChannelType.GuildCategory });
+  const makeCategory = async (guild: Guild, key: string, permissionOverwrites?: Rule[]) => {
+    const c = await guild.channels.create({ name: NAMES[key]!, type: ChannelType.GuildCategory, ...(permissionOverwrites && { permissionOverwrites }) });
     setSetting(`ch:${key}`, c.id);
     return c.id;
   };
@@ -115,29 +120,37 @@ export async function startBot() {
   }
   const dollars = (i: ModalSubmitInteraction) => { try { return parseUsd(i.fields.getTextInputValue('amount')); } catch (e) { throw new UserError((e as Error).message); } };
 
-  /** Creates whatever is missing, so it is safe to run again. */
+  /** Creates whatever is missing and sets the permissions of the bot's own channels, so it is safe to run again. */
   async function setup(guild: Guild) {
-    const me = guild.members.me!;
+    const me = guild.members.me!, problems: string[] = [];
     let role = getSetting('staffRole') ? await guild.roles.fetch(getSetting('staffRole')!).catch(() => null) : null;
     if (!role) { role = await guild.roles.create({ name: 'Arena Staff', mentionable: false }); setSetting('staffRole', role.id); }
-    const botCan = { id: me.id, allow: [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ManageThreads, P.CreatePrivateThreads, P.SendMessagesInThreads] };
-    const readOnly = [{ id: guild.id, deny: [P.SendMessages, P.CreatePublicThreads, P.CreatePrivateThreads], allow: [P.ViewChannel, P.SendMessagesInThreads] }, botCan];
-    const staffOnly = [{ id: guild.id, deny: [P.ViewChannel] }, { id: role.id, allow: [P.ViewChannel, P.SendMessages] }, botCan];
-    const staffThreads = [...readOnly, { id: role.id, allow: [P.ManageThreads] }];
+    const all = (allow: bigint[], deny: bigint[] = []): Rule => ({ id: guild.id, type: OverwriteType.Role, allow, deny }), staffCan = (...allow: bigint[]): Rule => ({ id: role.id, type: OverwriteType.Role, allow });
+    const botCan: Rule = { id: me.id, type: OverwriteType.Member, allow: [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ManageThreads, P.CreatePrivateThreads, P.SendMessagesInThreads] };
+    const readOnly = [all([P.ViewChannel, P.SendMessagesInThreads], [P.SendMessages, P.CreatePublicThreads, P.CreatePrivateThreads]), botCan];
+    const staffOnly = [all([], [P.ViewChannel]), staffCan(P.ViewChannel, P.SendMessages, P.AttachFiles, P.EmbedLinks), botCan];
+    const staffThreads = [...readOnly, staffCan(P.ManageThreads)];
+    // Discord lets a bot set only permissions it has itself. It misses @everyone only if the server already took that from everybody.
+    const mention = me.permissions.has(P.MentionEveryone) ? [P.MentionEveryone] : [];
+    const news = [...readOnly, staffCan(P.SendMessages, P.AttachFiles, P.EmbedLinks, P.ManageMessages, ...mention)];
+    const noThreads = [P.CreatePublicThreads, P.CreatePrivateThreads, ...mention], moderate = staffCan(P.SendMessages, P.AttachFiles, P.EmbedLinks, P.ManageMessages);
+    const talk = [all([P.ViewChannel, P.SendMessages], [P.AttachFiles, P.EmbedLinks, ...noThreads]), moderate, botCan];
+    const files = [all([P.ViewChannel, P.SendMessages, P.AttachFiles, P.EmbedLinks], noThreads), moderate, botCan];
+    const permit = (c: TextChannel, rules: Rule[], key: string) => applyRules(c, rules).catch((e) => { problems.push(c.name ?? key); console.error(`Could not set the permissions of ${key}:`, e.message); });
 
     /** Gives channels from the first version their new name, but leaves names you chose yourself. */
     const rename = async (c: { name: string; setName(n: string): Promise<unknown> }, key: string) => {
       if ((OLD_NAMES[key] ?? [key]).includes(c.name)) await c.setName(NAMES[key]!).catch((e) => console.error(`Could not rename ${key}:`, e.message));
     };
-    const category = async (key: string) => {
+    const category = async (key: string, rules?: Rule[]) => {
       const old = await channel(key);
-      if (old) { await rename(old, key); return old.id; }
-      return makeCategory(guild, key);
+      if (old) { await rename(old, key); if (rules) await permit(old, rules, key); return old.id; }
+      return makeCategory(guild, key, rules);
     };
-    const text = async (key: string, parent: string, topic: string, permissionOverwrites: typeof staffOnly | typeof readOnly, panel?: object) => {
+    const text = async (key: string, parent: string, topic: string, permissionOverwrites: Rule[], panel?: object, slowmode = 0) => {
       const old = await channel(key);
-      if (old) await rename(old, key);
-      const c = old ?? await guild.channels.create({ name: NAMES[key]!, type: ChannelType.GuildText, parent, topic, permissionOverwrites });
+      if (old) { await rename(old, key); await permit(old, permissionOverwrites, key); }
+      const c = old ?? await guild.channels.create({ name: NAMES[key]!, type: ChannelType.GuildText, parent, topic, permissionOverwrites, ...(slowmode && { rateLimitPerUser: slowmode }) });
       setSetting(`ch:${key}`, c.id);
       if (!panel) return;
       const posted = old && getSetting(`msg:${key}`) ? await old.messages.fetch(getSetting(`msg:${key}`)!).catch(() => null) : null;
@@ -146,7 +159,14 @@ export async function startBot() {
       setSetting(`msg:${key}`, msg.id);
       await msg.pin().catch(() => {});
     };
-    const isNew = !await channel('home') || !await channel('ludo') || !await channel('pubg');
+    const isNew = !await channel('community') || !await channel('home') || !await channel('ludo') || !await channel('pubg');
+    const lounge = await category('community');
+    await text('rules', lounge, 'Read this first', readOnly); // its card names the other channels, so it is posted last
+    await text('announcements', lounge, 'News from staff', news);
+    await text('chat', lounge, 'Talk with other players. Pictures go in the media channel', talk, undefined, 3);
+    await text('commands', lounge, 'Type / to see the bot commands. Only you see the answers', files, ui.commandsPanel());
+    await text('media', lounge, 'Screenshots, clips and pictures', files, undefined, 10);
+    await text('help', lounge, 'Questions for staff. Never post your match key or safekey', files, undefined, 5);
     const home = await category('home'), arena = await category('arena');
     const wallet = await channel('wallet');
     if (wallet && wallet.parentId === arena) await wallet.setParent(home, { lockPermissions: false }); // it used to be next to the chess channels
@@ -162,26 +182,63 @@ export async function startBot() {
     await text('pubg-tournaments', pubgRoom, 'Join a tournament', readOnly);
     await text('pubg-results', pubgRoom, 'Tournament winners', readOnly);
     await text('pubg-leaderboard', pubgRoom, 'Best PUBG players', readOnly, ui.pubgBoard(pubgTop()));
-    await category('deposits');
-    await category('payouts');
-    const staff = await category('staff');
+    await category('deposits', staffOnly);
+    await category('payouts', staffOnly);
+    const staff = await category('staff', staffOnly);
+    await text('staff-chat', staff, 'Only staff can read this', staffOnly);
     await text('fraud-alerts', staff, 'Flagged matches and held payouts', staffOnly);
-    await depositDesk();
+    await permit(await depositDesk(), staffOnly, 'deposit-cards');
     await text('withdrawals', staff, 'Withdrawals to pay', staffOnly);
     await text('pubg-staff', staff, 'Run tournaments, check screenshots, pay prizes', staffOnly);
     await text('reports', staff, 'Daily reports', staffOnly);
+    await text('rules', lounge, 'Read this first', readOnly, ui.serverRules((k) => `<#${getSetting(`ch:${k}`)}>`));
     // Put the sections in a sensible order once. Later runs leave your own order alone.
-    if (isNew) await guild.channels.setPositions(['home', 'arena', 'ludo', 'pubg', 'deposits', 'payouts', 'staff'].map((k, position) => ({ channel: getSetting(`ch:${k}`)!, position }))).catch((e) => console.error('Could not sort the sections:', e.message));
+    if (isNew) await guild.channels.setPositions(['community', 'home', 'arena', 'ludo', 'pubg', 'deposits', 'payouts', 'staff'].map((k, position) => ({ channel: getSetting(`ch:${k}`)!, position }))).catch((e) => console.error('Could not sort the sections:', e.message));
     tours.refresh();
+    return problems;
+  }
+
+  /** The backup file for an administrator, and in words what is in it. */
+  const backupReply = (b: Awaited<ReturnType<typeof backupChannels>>) => ({
+    text: [`🧾 **Backup saved:** ${b.channels} channels with their permissions, and ${b.messages} messages.`,
+      b.bytes > 9_000_000 ? `The file is too big for Discord. It is on your server: \`${b.file}\`` : 'Download the file and keep it private, because it contains private channels too.',
+      b.hidden && 'Discord hid the text of messages that people wrote. To save it too, turn on **Message Content Intent** in the Developer Portal (Bot page), then use `/backup`.',
+      b.failed.length && `Messages could not be read in: ${b.failed.slice(0, 20).join(', ')}.`].filter(Boolean).join('\n'),
+    files: b.bytes > 9_000_000 ? [] : [new AttachmentBuilder(b.file, { name: b.name })],
+  });
+  let building = false;
+  async function serverCommand(i: ChatInputCommandInteraction) {
+    if (!i.memberPermissions?.has(P.Administrator)) throw new UserError('Only administrators can do this.');
+    if (building) throw new UserError('Still working on the last /setup, /backup or /restore. Wait until it is finished.');
+    building = true;
+    try {
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      const guild = i.guild!;
+      let source: ReturnType<typeof readBackup> | null = null;
+      if (i.commandName === 'restore') {
+        const f = i.options.getAttachment('file', true);
+        if (f.size > 25_000_000) throw new UserError('This file is too big.');
+        source = readBackup(await (await fetch(f.url, { signal: AbortSignal.timeout(60_000) })).text(), guild.id);
+      }
+      // Nothing is changed before this worked.
+      const saved = await backupChannels(guild).catch((e) => { console.error('Channel backup failed:', e); throw new UserError('The channels could not be backed up, so nothing was changed. Look in the bot log.'); });
+      const { text, files } = backupReply(saved);
+      log(i.user.id, `saved ${saved.name}`);
+      let done = '';
+      if (source) {
+        const r = await restoreChannels(guild, source);
+        log(i.user.id, `restored channels from ${source.at}`);
+        done = `✅ **Restored:** ${r.made} channels made again, ${r.fixed} put back as they were.${r.failed.length ? ` These did not work: ${r.failed.slice(0, 20).join(', ')}.` : ''} Old messages are only in the file. Now run \`/setup\` to post missing panels.\n\nHow it was before this restore:\n`;
+      } else if (i.commandName === 'setup') {
+        const problems = await setup(guild);
+        done = `✅ Channels and permissions are ready. Give the <@&${getSetting('staffRole')}> role to your staff.${problems.length ? `\n⚠️ Permissions could not be set in: ${problems.slice(0, 20).join(', ')}. Give the bot access to these channels, then run /setup again.` : ''}\n\nHow it was before:\n`;
+      }
+      return await i.editReply({ content: skin(done + text), files });
+    } finally { building = false; }
   }
 
   async function command(i: ChatInputCommandInteraction) {
-    if (i.commandName === 'setup') {
-      if (!i.memberPermissions?.has(P.Administrator)) throw new UserError('Only administrators can do this.');
-      await i.deferReply({ flags: MessageFlags.Ephemeral });
-      await setup(i.guild!);
-      return i.editReply(`Channels are ready. Give the <@&${getSetting('staffRole')}> role to the people who review matches and pay withdrawals.`);
-    }
+    if (['setup', 'backup', 'restore'].includes(i.commandName)) return serverCommand(i);
     if (i.commandName === 'admin') {
       if (!i.memberPermissions?.has(P.Administrator)) throw new UserError('Only administrators can do this.');
       return i.reply(quiet(ui.adminReply(issueAdminKey(i.user.id))));
