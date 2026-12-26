@@ -77,11 +77,12 @@ export const leaderboardCard = (game: Game, top: Rank[]) => ({
 });
 
 export const rules = () => ({
-  embeds: [embed(AMBER, '📜  Before you start', [
+  embeds: [embed(AMBER, '📜  Terms of service', [
     '• You are 18 or older, and playing for stakes is legal where you live.',
     '• One account per person. No chess engines, scripts, game hacks or outside help.',
     '• Suspicious matches are held until staff review them.',
     '• If you leave a match, your clock keeps running.',
+    '• When you agree, you get a safekey by DM. It recovers your balance if you lose this Discord account.',
   ].join('\n'))],
   components: [row(btn('accept', '✅', 'I agree', ButtonStyle.Success))],
 });
@@ -164,6 +165,10 @@ export const replaceKeyModal = () => new ModalBuilder().setCustomId('replacekey'
 export const safekeyReply = (key: string) => ({
   content: `🛡️  Your safekey:\n\`\`\`\n${key}\n\`\`\`**Save it outside Discord now. It is shown only once.** If you lose this Discord account, use it from a new one to move your balance. Anyone who has it can try to take your balance, and staff will never ask for it.`,
 });
+export const safekeyDm = (key: string) => ({
+  content: `🛡️  **Your arena safekey**\n\`\`\`\n${key}\n\`\`\`It moves your balance to a new Discord account if you lose this one.\n**1.** Save it outside Discord, such as on paper or in a password manager. If you lose this account, you cannot read this message anymore.\n**2.** Then press the button below, so nobody finds it here.\nNever share it. Staff will never ask for it.`,
+  components: [row(btn('keysaved', '✅', 'I saved it, remove it here', ButtonStyle.Success))],
+});
 export const safekeyMenu = (locked: boolean) => (locked
   ? { content: '**Someone is recovering this account with its safekey.** Withdrawals and matches are paused. If this was not you, press the button and staff will decide.', components: [row(btn('w:dispute', '🚨', 'This was not me', ButtonStyle.Danger))] }
   : { content: 'You already have a safekey. We cannot show it again. If you still have it, you can swap it for a new one. If you lost it, ask staff to reset it.', components: [row(btn('w:replacekey', '🔄', 'Replace safekey'))] });
@@ -197,7 +202,7 @@ const closeRow = (kind: 'inv' | 'wdr', id: number) => row(btn(`${kind}:close:${i
 const link = (label: string, url: string) => new ButtonBuilder().setStyle(ButtonStyle.Link).setEmoji('🔎').setLabel(label).setURL(url);
 const TEST = () => (config.network === 'testnet' ? '\n🧪 **Test mode:** send testnet LTC only.' : '');
 
-const less = (v: Invoice) => (v.reason === 'partial' ? ` You sent ${formatLtc(v.received!)} instead of ${formatLtc(v.ltc)}, so only the value you paid counts.` : '');
+const less = (v: Invoice) => (v.reason === 'partial' ? ` You sent ${formatLtc(v.received!)} instead of ${formatLtc(v.ltc)}, so the value you paid counts.` : '');
 export function invoiceCard(v: Invoice) {
   const paid = { name: 'Payment', value: `\`${v.txid}\`` };
   const title = `#${v.id}, ${formatUsd(v.usd)}`;
@@ -206,7 +211,7 @@ export function invoiceCard(v: Invoice) {
     case 'open': return {
       embeds: [embed(AMBER, `📥  Deposit ${title}`, `Send **exactly** this amount. The last digits show us that the payment is yours.${TEST()}`)
         .addFields(
-          { name: '1️⃣  Amount', value: `\`\`\`\n${ltcAmount(v.ltc)}\n\`\`\`LTC, in one payment. If your wallet or exchange takes a fee, add it on top. If less arrives, only that value is added. Under ${formatUsd(config.minDeposit)}, nothing is added.` },
+          { name: '1️⃣  Amount', value: `\`\`\`\n${ltcAmount(v.ltc)}\n\`\`\`LTC, in one payment. If your wallet or exchange takes a fee, add it on top. If a different amount arrives, the value you paid is added. Under ${formatUsd(config.minDeposit)}, nothing is added.` },
           { name: '2️⃣  Litecoin address', value: `\`\`\`\n${v.address}\n\`\`\`` },
           { name: '3️⃣  Wait here', value: 'Your payment is found by itself, usually within a minute. If not, press **Not detected?** and paste the transaction ID.' },
           { name: 'Pay before', value: when(v.expires_at), inline: true }, { name: 'Rate', value: `1 LTC = ${formatUsd(Math.round(v.price / 10_000) * 10_000)}`, inline: true })
@@ -230,7 +235,7 @@ export function reviewCard(v: Invoice) {
     embeds: [embed(v.status === 'paid' ? GREEN : done ? SLATE : others.length ? RED : AMBER, `📥  Deposit #${v.id}: ${STATE[v.status]}`, [
       `<@${v.user_id}>${v.channel ? ` in <#${v.channel}>` : ''}`,
       ...(v.by_staff ? [`Decided by <@${v.by_staff}>`] : []),
-      ...(v.reason === 'partial' ? ['Paid less than asked. Only the paid value counts.'] : []),
+      ...(v.reason === 'partial' ? [`Paid ${v.received! < v.ltc ? 'less' : 'more'} than asked. The paid value counts.`] : []),
       ...(v.status !== 'review' ? [] : [v.reason === 'cancelled' ? '**Paid after the player cancelled.** The value uses the price when it was found.' : v.reason === 'late' ? '**Paid too late.** The value uses the price when it was found.' : '**Wrong amount.** Anyone can copy a payment from the blockchain, so ask for proof from the wallet first.']),
       ...(!done && !v.txid ? ['No transaction ID yet. Check your wallet before you approve.'] : []),
       ...(others.length ? [`⚠️ Also claimed by ${others.map((o) => `<@${o}>`).join(', ')}`] : []),

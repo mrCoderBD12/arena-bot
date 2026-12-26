@@ -208,7 +208,8 @@ export async function startBot() {
     const me = i.user.id;
     if (action === 'accept') {
       db.prepare('UPDATE users SET accepted_at = COALESCE(accepted_at, ?) WHERE id = ?').run(Date.now(), me);
-      return i.update({ content: 'Thanks. Press the button you wanted again.', embeds: [], components: [] });
+      await i.update({ content: 'Thanks. Press the button you wanted again.', embeds: [], components: [] });
+      return giveSafekey(i);
     }
     if ((['play', 'w'].includes(action!) || i.customId.startsWith('t:join:')) && !getUser(me)!.accepted_at) return i.reply(quiet(ui.rules()));
     switch (action) {
@@ -253,6 +254,15 @@ export async function startBot() {
         return log(me, `rejected withdrawal #${b}`);
       }
     }
+  }
+
+  /** Sends a safekey by DM to a player who has none. An existing key is never replaced. */
+  async function giveSafekey(i: ButtonInteraction | ModalSubmitInteraction) {
+    const me = i.user.id;
+    if (hasSafekey(me) || isLocked(me) || getUser(me)?.moved_to) return;
+    const key = createSafekey(me);
+    const sent = await client.users.send(me, ui.safekeyDm(key)).then(() => true, () => false);
+    await i.followUp(quiet(sent ? { content: '🛡️ Your safekey was sent to you by DM. Save it outside Discord.' } : ui.safekeyReply(key))); // DMs closed: show it here
   }
 
   async function wallet(i: ButtonInteraction, what: string) {
@@ -372,7 +382,8 @@ export async function startBot() {
         setInvoiceChannel(v.id, room.id, msg.id);
         await msg.pin().catch(() => {});
         await staffCard(getInvoice(v.id)!).catch((e) => console.error('Staff card:', e.message));
-        return i.editReply(`Your payment details are here: <#${room.id}>`);
+        await i.editReply(`Your payment details are here: <#${room.id}>`);
+        return await giveSafekey(i).catch((e) => console.error('Safekey:', e.message)); // the deposit itself is fine
       } catch (e) { cancelInvoice(v.id, i.user.id); throw e; }
     }
     if (i.customId.startsWith('txid:')) {
@@ -403,6 +414,7 @@ export async function startBot() {
   client.on(Events.InteractionCreate, async (i) => {
     if (!i.isRepliable()) return;
     try {
+      if (i.isButton() && i.customId === 'keysaved') return void (await i.update({ content: '🛡️ Removed. Keep your safekey somewhere safe outside Discord.', components: [] })); // pressed in a DM
       if (i.guildId !== config.guildId) return void (await say(i, 'This bot only works in its own server.'));
       ensureUser(i.user.id, i.user.displayName, i.user.username);
       if (i.isChatInputCommand()) await command(i);

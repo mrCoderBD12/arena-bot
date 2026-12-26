@@ -124,3 +124,16 @@ test('match pages and threads are deleted after 7 days, results and held matches
   try { client.emit('clientReady', { user: { tag: 'bot' }, guilds: { fetch: async () => ({ name: 'g', commands: { set: async () => {} } }) } }); await until('thread deleted', () => !rooms.has(old.t)); await sleep(50); } finally { globalThis.setInterval = real; }
   assert.equal(M.getMatch(old.id)!.thread_id, null); assert.ok(rooms.has(fresh.t) && rooms.has(held.t));
 });
+
+test('agreeing to the terms sends a safekey by DM, once', async () => {
+  const R = await import('../src/recovery.ts'), dms: [string, any][] = []; let open = true;
+  client.users.send = async (id: string, m: any) => { if (!open) throw new Error('closed'); json(m); dms.push([id, m]); };
+  const a = `7${++n}`, b = `7${++n}`, key = (t: string) => /([A-Z0-9]{4}-){5}[A-Z0-9]{4}/.exec(t)?.[0];
+  assert.match(JSON.stringify((await act(a, 'button', 'w:deposit')).msg.embeds), /Terms of service.*safekey by DM/);
+  await act(a, 'button', 'accept'); await until('dm', () => dms.length); await sleep(20); assert.equal(dms[0]![0], a);
+  const k = key(dms[0]![1].content)!; assert.ok(k && R.hasSafekey(a));
+  await act(a, 'button', 'accept'); await sleep(50); assert.equal(dms.length, 1, 'never a second key');
+  open = false; await act(b, 'button', 'w:deposit'); const shown = await act(b, 'button', 'accept'); await sleep(50); assert.ok(key(shown.said), 'DMs closed: shown privately'); assert.ok(shown.msg.flags);
+  open = true; assert.equal(R.startRecovery(b, k).old_id, a, 'the key from the DM works');
+  const c = player(); assert.match((await act(c, 'button', 'keysaved')).said, /Removed/);
+});

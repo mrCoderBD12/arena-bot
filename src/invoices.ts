@@ -73,14 +73,15 @@ const tooOld = (inv: Pick<Invoice, 'start_height' | 'created_at' | 'pending'>, t
   : (tx.status.block_time ?? 0) * 1000 < inv.created_at - 2 * HOUR); // block clocks can be off, so leave some room
 
 /**
- * True if a payment smaller than asked can be credited without staff. The amount no longer shows who
+ * True if a payment of a different amount than asked can be credited without staff. The amount no longer shows who
  * paid, so it must not be possible that it came from another player with an unpaid deposit, or from our own wallet.
+ * Large amounts need staff, unless they are within 10% of what was asked, which a stranger's payment would hardly be.
  */
 function sureOf(inv: Invoice, tx: Tx, value: number): boolean {
   const script = addressScript(inv.address, config.network);
   const paidAt = Math.min(Date.now(), tx.status.block_time ? tx.status.block_time * 1000 : Infinity);
-  return inv.status === 'open' && inv.start_height !== null && inv.pending !== null && value < inv.ltc
-    && ltcToUsd(value, inv.price) >= config.minDeposit && ltcToUsd(value, inv.price) <= config.autoPartial
+  return inv.status === 'open' && inv.start_height !== null && inv.pending !== null
+    && ltcToUsd(value, inv.price) >= config.minDeposit && (ltcToUsd(value, inv.price) <= config.autoPartial || Math.abs(value - inv.ltc) <= inv.ltc / 10)
     && !tx.vin.some((i) => i.is_coinbase || i.prevout?.scriptpubkey === script) // change from a withdrawal
     && !db.prepare(`SELECT 1 FROM invoices WHERE user_id != ? AND (status = 'open' OR (status IN ('expired','cancelled','review') AND created_at > ?))`).get(inv.user_id, paidAt - 3 * HOUR);
 }
@@ -182,7 +183,7 @@ export const rivals = (inv: Invoice) => (db.prepare(`SELECT user_id FROM invoice
 
 /**
  * Finds payments without the player doing anything. The exact amount shows whose a payment is.
- * A smaller one counts only if nobody else can have sent it. Closed invoices are watched for three more days, so late money is not lost.
+ * A different one counts only if nobody else can have sent it. Closed invoices are watched for three more days, so late money is not lost.
  */
 export async function scanAddress() {
   const watch = db.prepare(`SELECT * FROM invoices WHERE status = 'open' OR (status IN ('expired','cancelled') AND created_at > ?)`).all(Date.now() - 72 * HOUR) as Invoice[];

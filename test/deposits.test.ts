@@ -159,7 +159,7 @@ test('payments are found without a transaction ID, once, and only if newer than 
   assert.deepEqual(L.audit(), []);
 });
 
-test('paying less adds exactly what was paid, but only when it is clear who paid', async () => {
+test('paying less or more adds exactly what was paid, but only when it is clear who paid', async () => {
   const { getPending } = await import('../src/ltc/explorer.ts');
   const clear = () => db.prepare(`UPDATE invoices SET status = 'rejected' WHERE status IN ('open','expired','cancelled','review')`).run();
   const make = async (usd = 10_000_000) => I.createInvoice(player(), usd, PRICE, tip, await getPending(US)), at = (id: number) => I.getInvoice(id)!;
@@ -179,15 +179,18 @@ test('paying less adds exactly what was paid, but only when it is clear who paid
   assert.equal((await I.submitPayment(thief.id, thief.user_id, t2)).status, 'review'); assert.equal((await I.submitPayment(v.id, v.user_id, t2)).status, 'review');
   // The other player's deposit just ended, but the payment can still be theirs.
   clear(); const left = await make(); I.cancelInvoice(left.id, left.user_id); const c = await make(), t3 = pay([[US, 6_100_000]]); await confirm(t3); assert.equal(at(c.id).status, 'open');
-  // Too much, over the cap, older than the deposit, or change from our own wallet: never by itself.
+  // Far over the cap, older than the deposit, or change from our own wallet: never by itself.
   clear(); const old = pay([[US, 6_200_000]], 1), big = await make(1_000_000_000); await I.scanAddress(); assert.equal(at(big.id).status, 'open', 'older');
   await assert.rejects(I.submitPayment(big.id, big.user_id, old), /older than/);
   const change = pay([[US, 6_300_000]]); chain.get(change).vin = [{ prevout: { scriptpubkey: addressScript(US, 'testnet') } }];
   const over = pay([[US, 70_000_000]]); await confirm(change); await confirm(over); assert.equal(at(big.id).status, 'open');
   assert.equal((await I.submitPayment(big.id, big.user_id, over)).status, 'review');
-  clear(); const more = await make(), t4 = pay([[US, 20_000_000]]); await confirm(t4); assert.equal(at(more.id).status, 'open');
+  clear(); const more = await make(), t4 = pay([[US, 20_000_000]]); await confirm(t4); assert.equal(at(more.id).reason, 'partial'); assert.equal(L.balance(more.user_id), 16_000_000, 'overpaid: all of it');
+  clear(); const near = await make(100_000_000); await confirm(pay([[US, 135_000_000]])); assert.equal(L.balance(near.user_id), 108_000_000, 'large, but close to what was asked');
+  clear(); const wide = await make(100_000_000); await confirm(pay([[US, 150_000_000]])); assert.equal(at(wide.id).status, 'open', 'large and far off');
+  clear(); const both = await make();
   // An exact payment wins over a smaller one that arrives at the same time.
-  const small = pay([[US, 6_400_000]]), exact = pay([[US, more.ltc]]); await confirm(exact); assert.equal(L.balance(more.user_id), 10_000_000); assert.ok(small);
+  const small = pay([[US, 6_400_000]]), exact = pay([[US, both.ltc]]); await confirm(exact); assert.equal(L.balance(both.user_id), 10_000_000); assert.ok(small);
   const ui = await import('../src/discord/ui.ts');
   assert.match(JSON.stringify(ui.invoiceCard(at(a.id)).embeds), /\$6\.00 was added.*instead of/); ui.reviewCard(at(a.id)).embeds[0]!.toJSON(); assert.match(JSON.stringify(ui.invoiceCard(await make()).embeds), /Under \$0\.50/);
   clear(); assert.deepEqual(L.audit(), []);
@@ -224,7 +227,7 @@ test('Discord: deposit and withdraw open private channels and follow the payment
     rooms.set(room.id, room); return room;
   };
   client.channels = { fetch: async (id: string) => rooms.get(id) ?? null };
-  client.users = { send: async () => {} };
+  const dms: any[] = []; client.users = { send: async (_: string, m: any) => { if (m.components) dms.push(m); } };
   const guild = { id: 'g', members: { me: { id: 'bot' } }, channels: { create: async (o: any) => make(o), cache: { filter: (f: any) => ({ size: [...rooms.values()].filter(f).length }) } } };
   client.guilds = { fetch: async () => guild }; client.user = { id: 'bot' };
   setSetting('staffRole', 'staff'); const cards = () => rooms.get((db.prepare(`SELECT value v FROM settings WHERE key = 'ch:deposit-cards'`).get() as any)?.v); const desk = make({ name: 'withdrawals' }); setSetting('ch:withdrawals', desk.id);
@@ -275,6 +278,8 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   const w2 = db.prepare(`SELECT * FROM withdrawals WHERE user_id = ? AND status = 'requested'`).get(u) as any; assert.equal(L.balance(u), 0);
   assert.match((await press(u, 'modal', 'withdraw', { amount: '5', address: wallet(7) })).replies[0], new RegExp(`one withdrawal at a time.*<#${w2.channel}>`));
   W.closeWithdrawal(w2.id, 'boss', false); assert.equal(L.balance(u), 5_000_000);
+  // This player accepted the terms before safekeys were sent, so the first deposit brought one.
+  assert.equal(dms.length, 1); assert.match(dms[0].content, /arena safekey/);
   // Found by itself: the player only pays.
   await press(u, 'modal', 'deposit', { amount: '3' });
   const auto = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any; assert.equal(auto.start_height, tip);
