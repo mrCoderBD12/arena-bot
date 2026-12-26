@@ -36,7 +36,7 @@ export const config = {
   minWithdraw: parseUsd(env('MIN_WITHDRAW_USD', '2')),
 
   /** Stake tiers in dollars. 0 is a free practice match. */
-  stakes: env('STAKES_USD', '0,1,5,10,25').split(',').map((s) => (s.trim() === '0' ? 0 : parseUsd(s.trim()))),
+  stakes: env('STAKES_USD', '0,1,2,4,10').split(',').map((s) => (s.trim() === '0' ? 0 : parseUsd(s.trim()))),
   /** Fee in basis points: 5% = 500. Taken from the pot of a won match, never from a draw. */
   feeBps: Math.round(num('FEE_PERCENT', 5, 0, 50) * 100),
 
