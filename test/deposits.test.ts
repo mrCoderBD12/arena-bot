@@ -49,7 +49,7 @@ test('a matching payment is credited once, in dollars, after it confirms', async
   assert.equal((await I.submitPayment(v.id, v.user_id, ` https://litecoinspace.org/tx/${txid.toUpperCase()} `)).status, 'checking');
   await I.processInvoices(); assert.equal(L.balance(v.user_id), 0);
   chain.get(txid).status = { confirmed: true, block_height: tip, block_time: Date.now() / 1000 };
-  tip += 4; await I.processInvoices(); assert.equal(L.balance(v.user_id), 0, '5 confirmations');
+  tip += 1; await I.processInvoices(); assert.equal(L.balance(v.user_id), 0, '2 confirmations');
   tip += 1; await I.processInvoices(); assert.equal(L.balance(v.user_id), 10_000_000);
   await I.processInvoices(); assert.equal(L.balance(v.user_id), 10_000_000);
   await assert.rejects(I.submitPayment(v.id, v.user_id, txid), /already submitted/);
@@ -134,37 +134,43 @@ test('a payment that disappears is not credited', async () => {
   await I.processInvoices(Date.now() + 9e6); assert.equal(I.getInvoice(v.id)!.status, 'rejected'); assert.equal(L.balance(v.user_id), 0);
 });
 
-test('payments are found without a transaction ID, once, and only if newer than the invoice', async () => {
+test('nothing is added without a transaction ID, and a payment to a cancelled deposit goes to staff', async () => {
   db.prepare(`UPDATE invoices SET status = 'rejected' WHERE status IN ('open','expired','cancelled')`).run();
   const make = (u = player()) => I.createInvoice(u, 10_000_000, PRICE, tip);
-  const v = make(), old = make(), other = make();
-  const before = pay([[US, old.ltc]], 1); // mined in the block that was newest when the invoice was made
-  pay([[US, other.ltc + 1]], 0); // wrong amount
-  const good = pay([[wallet(9), v.ltc], [US, v.ltc]]);
-  for (let i = 0; i < 60; i++) { pay([[US, 1000 + i]], 1); chain.get([...chain.keys()].at(-1)!).status.block_height = tip + 1; } // more than two pages of newer payments
-  await I.scanAddress();
-  assert.equal(I.getInvoice(v.id)!.status, 'checking'); assert.equal(I.getInvoice(v.id)!.vout, 1);
-  assert.equal(I.getInvoice(old.id)!.status, 'open', 'older payment ignored'); assert.equal(I.getInvoice(other.id)!.status, 'open');
+  const v = make(), good = pay([[wallet(9), v.ltc], [US, v.ltc]]); chain.get(good).status = { confirmed: true, block_height: tip + 1, block_time: 1 }; tip += 6;
+  await I.scanCancelled(); await I.processInvoices(); assert.equal(I.getInvoice(v.id)!.status, 'open'); assert.equal(L.balance(v.user_id), 0);
+  assert.equal((await I.submitPayment(v.id, v.user_id, good)).status, 'paid'); assert.equal(I.getInvoice(v.id)!.vout, 1); assert.equal(L.balance(v.user_id), 10_000_000);
+  const old = make(), before = pay([[US, old.ltc]], 1); // mined in the block that was newest when the invoice was made
   await assert.rejects(I.submitPayment(old.id, old.user_id, before), /older than your invoice/);
-  chain.get(good).status = { confirmed: true, block_height: tip + 1, block_time: 1 }; tip += 6;
-  await I.scanAddress(); await I.processInvoices(); await I.scanAddress(); await I.processInvoices();
-  assert.equal(L.balance(v.user_id), 10_000_000);
-  const deep = make(); pay([[US, deep.ltc]], 1); chain.get([...chain.keys()].at(-1)!).status.block_height = tip + 1;
-  for (let i = 0; i < 60; i++) { pay([[US, 5000 + i]], 1); chain.get([...chain.keys()].at(-1)!).status.block_height = tip + 1; }
-  tip += 8; await I.scanAddress(); assert.equal(I.getInvoice(deep.id)!.status, 'paid', 'found on a later page');
-
-  const gone = make(); I.cancelInvoice(gone.id, gone.user_id); pay([[US, gone.ltc]]); await I.scanAddress();
+  const gone = make(); I.cancelInvoice(gone.id, gone.user_id); pay([[US, gone.ltc]], 1); chain.get([...chain.keys()].at(-1)!).status.block_height = tip + 1;
+  for (let i = 0; i < 60; i++) { pay([[US, 5000 + i]], 1); chain.get([...chain.keys()].at(-1)!).status.block_height = tip + 1; } // more than two pages of newer payments
+  await I.scanCancelled(); await I.processInvoices();
   const g = I.getInvoice(gone.id)!; assert.equal(g.status, 'review'); assert.equal(g.reason, 'cancelled'); assert.equal(L.balance(gone.user_id), 0);
-  down = true; const e = make(); await assert.rejects(I.scanAddress()); down = false; assert.equal(I.getInvoice(e.id)!.status, 'open');
+  down = true; const e = make(); I.cancelInvoice(e.id, e.user_id); await assert.rejects(I.scanCancelled()); down = false;
   assert.deepEqual(L.audit(), []);
+});
+
+test('a transaction ID that does not match gives 10 more minutes, once', async () => {
+  const v = invoice(), sub = (t: string) => I.submitPayment(v.id, v.user_id, t), end = () => I.getInvoice(v.id)!.expires_at, first = end();
+  await assert.rejects(sub('hello'), /not a transaction ID/); down = true; await assert.rejects(sub('e'.repeat(64)), /payment is safe/); down = false;
+  assert.equal(end(), first, 'a typing mistake or an outage is not a mismatch');
+  await assert.rejects(sub('e'.repeat(64)), /not found.*10 more minutes/s); assert.equal(end(), first + 600_000);
+  await assert.rejects(sub(pay([[wallet(9), v.ltc]], 10)), (e: Error) => /does not pay our address/.test(e.message) && !/10 more/.test(e.message)); assert.equal(end(), first + 600_000, 'only once');
+  // The old time is over, the extra time is not: the right ID still gets the full amount.
+  db.prepare('UPDATE invoices SET expires_at = ? WHERE id = ?').run(Date.now() + 300_000, v.id); await I.processInvoices();
+  assert.equal((await sub(pay([[US, v.ltc]], 3))).status, 'paid'); assert.equal(L.balance(v.user_id), 10_000_000);
+  // Another player's used transaction does not match either, and an ended deposit is not opened again.
+  const w = invoice(), used = I.getInvoice(v.id)!.txid!; await assert.rejects(I.submitPayment(w.id, w.user_id, used), /already used.*10 more minutes/s);
+  const x = invoice(); db.prepare('UPDATE invoices SET expires_at = 1 WHERE id = ?').run(x.id); await I.processInvoices();
+  await assert.rejects(I.submitPayment(x.id, x.user_id, 'd'.repeat(64)), /not found.*call staff/s); assert.equal(I.getInvoice(x.id)!.status, 'expired'); assert.equal(I.getInvoice(x.id)!.expires_at, 1);
 });
 
 test('paying less or more adds exactly what was paid, but only when it is clear who paid', async () => {
   const { getPending } = await import('../src/ltc/explorer.ts');
   const clear = () => db.prepare(`UPDATE invoices SET status = 'rejected' WHERE status IN ('open','expired','cancelled','review')`).run();
   const make = async (usd = 10_000_000) => I.createInvoice(player(), usd, PRICE, tip, await getPending(US)), at = (id: number) => I.getInvoice(id)!;
-  const confirm = async (t: string) => { chain.get(t).status = { confirmed: true, block_height: tip + 1, block_time: Date.now() / 1000 }; tip += 6; await I.scanAddress(); await I.processInvoices(); };
-  clear(); const a = await make(), t = pay([[US, 7_500_000]]); await I.scanAddress();
+  const confirm = async (t: string) => { chain.get(t).status = { confirmed: true, block_height: tip + 1, block_time: Date.now() / 1000 }; tip += 6; const o = db.prepare(`SELECT * FROM invoices WHERE status = 'open' ORDER BY id DESC LIMIT 1`).get() as any; if (o) await I.submitPayment(o.id, o.user_id, t).catch(() => {}); await I.processInvoices(); };
+  clear(); const a = await make(), t = pay([[US, 7_500_000]]); await I.submitPayment(a.id, a.user_id, t);
   assert.equal(at(a.id).status, 'checking'); assert.equal(at(a.id).reason, 'partial'); assert.equal(L.balance(a.user_id), 0, 'waits for confirmations');
   await confirm(t); await confirm(t); assert.equal(L.balance(a.user_id), 6_000_000, 'the paid value, once');
   clear(); const early = pay([[US, 6_050_000]]), after = await make(); await confirm(early); assert.equal(at(after.id).status, 'open', 'already on its way before the deposit');
@@ -173,24 +179,22 @@ test('paying less or more adds exactly what was paid, but only when it is clear 
   clear(); const b = await make(), low = pay([[US, 612_500]]); await confirm(low); assert.equal(at(b.id).status, 'open');
   await assert.rejects(I.submitPayment(b.id, b.user_id, low), /worth \$0\.49.*under \$0\.50 are not added/);
   await confirm(pay([[US, 625_000]])); assert.equal(L.balance(b.user_id), 500_000);
-  // Two players could have sent it: nothing by itself, and a pasted ID goes to staff.
-  clear(); const v = await make(), thief = await make(1_000_000_000), t2 = pay([[US, 6_000_000]]); await confirm(t2);
-  assert.equal(at(v.id).status, 'open'); assert.equal(at(thief.id).status, 'open');
+  // Two players could have sent it: staff decide.
+  clear(); const v = await make(), thief = await make(1_000_000_000), t2 = pay([[US, 6_000_000]], 1); chain.get(t2).status.block_height = tip + 1;
   assert.equal((await I.submitPayment(thief.id, thief.user_id, t2)).status, 'review'); assert.equal((await I.submitPayment(v.id, v.user_id, t2)).status, 'review');
   // The other player's deposit just ended, but the payment can still be theirs.
-  clear(); const left = await make(); I.cancelInvoice(left.id, left.user_id); const c = await make(), t3 = pay([[US, 6_100_000]]); await confirm(t3); assert.equal(at(c.id).status, 'open');
+  clear(); const left = await make(); I.cancelInvoice(left.id, left.user_id); const c = await make(), t3 = pay([[US, 6_100_000]]); await confirm(t3); assert.equal(at(c.id).status, 'review');
   // Far over the cap, older than the deposit, or change from our own wallet: never by itself.
-  clear(); const old = pay([[US, 6_200_000]], 1), big = await make(1_000_000_000); await I.scanAddress(); assert.equal(at(big.id).status, 'open', 'older');
+  clear(); const old = pay([[US, 6_200_000]], 1), big = await make(1_000_000_000);
   await assert.rejects(I.submitPayment(big.id, big.user_id, old), /older than/);
-  const change = pay([[US, 6_300_000]]); chain.get(change).vin = [{ prevout: { scriptpubkey: addressScript(US, 'testnet') } }];
-  const over = pay([[US, 70_000_000]]); await confirm(change); await confirm(over); assert.equal(at(big.id).status, 'open');
-  assert.equal((await I.submitPayment(big.id, big.user_id, over)).status, 'review');
+  const over = pay([[US, 70_000_000]]); await confirm(over); assert.equal(at(big.id).status, 'review');
+  clear(); const own = await make(), change = pay([[US, 6_300_000]]); chain.get(change).vin = [{ prevout: { scriptpubkey: addressScript(US, 'testnet') } }]; await confirm(change); assert.equal(at(own.id).status, 'review', 'change from our own wallet');
   clear(); const more = await make(), t4 = pay([[US, 20_000_000]]); await confirm(t4); assert.equal(at(more.id).reason, 'partial'); assert.equal(L.balance(more.user_id), 16_000_000, 'overpaid: all of it');
   clear(); const near = await make(100_000_000); await confirm(pay([[US, 135_000_000]])); assert.equal(L.balance(near.user_id), 108_000_000, 'large, but close to what was asked');
-  clear(); const wide = await make(100_000_000); await confirm(pay([[US, 150_000_000]])); assert.equal(at(wide.id).status, 'open', 'large and far off');
+  clear(); const wide = await make(100_000_000); await confirm(pay([[US, 150_000_000]])); assert.equal(at(wide.id).status, 'review', 'large and far off');
   clear(); const both = await make();
-  // An exact payment wins over a smaller one that arrives at the same time.
-  const small = pay([[US, 6_400_000]]), exact = pay([[US, both.ltc]]); await confirm(exact); assert.equal(L.balance(both.user_id), 10_000_000); assert.ok(small);
+  // An exact output wins over a smaller one in the same transaction.
+  const exact = pay([[US, 6_400_000], [US, both.ltc]]); await confirm(exact); assert.equal(L.balance(both.user_id), 10_000_000);
   const ui = await import('../src/discord/ui.ts');
   assert.match(JSON.stringify(ui.invoiceCard(at(a.id)).embeds), /\$6\.00 was added.*instead of/); ui.reviewCard(at(a.id)).embeds[0]!.toJSON(); assert.match(JSON.stringify(ui.invoiceCard(await make()).embeds), /Under \$0\.50/);
   clear(); assert.deepEqual(L.audit(), []);
@@ -280,15 +284,23 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   W.closeWithdrawal(w2.id, 'boss', false); assert.equal(L.balance(u), 5_000_000);
   // This player accepted the terms before safekeys were sent, so the first deposit brought one.
   assert.equal(dms.length, 1); assert.match(dms[0].content, /Digi Arena safekey/);
-  // Found by itself: the player only pays.
+  // The bot sees nothing until the ID is there. A wrong one gives more time and keeps the QR code.
   await press(u, 'modal', 'deposit', { amount: '3' });
   const auto = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any; assert.equal(auto.start_height, tip);
-  const t = pay([[US, auto.ltc]]); await I.scanAddress(); await new Promise((r) => setTimeout(r, 40));
-  assert.match(rooms.get(auto.channel).sent.at(-1), /Payment found/);
+  const t = pay([[US, auto.ltc]]); assert.match((await press(u, 'modal', `txid:${auto.id}`, { txid: 'c'.repeat(64) })).replies[0], /10 more minutes/);
+  const kept = rooms.get(auto.channel).edits.at(-1); assert.ok(!('attachments' in kept)); assert.match(JSON.stringify(kept), /did not match.*Submit transaction ID/);
+  assert.match((await press(u, 'modal', `txid:${auto.id}`, { txid: t })).replies[0], /after 3 confirmations/); assert.match(rooms.get(auto.channel).sent.at(-1), /Transaction verified/); assert.deepEqual(rooms.get(auto.channel).edits.at(-1).attachments, []);
   assert.match((await press(u, 'modal', 'deposit', { amount: '3' })).replies[0], /one deposit at a time.*Wait until/);
   chain.get(t).status = { confirmed: true, block_height: tip + 1, block_time: 1 }; tip += 6; await I.processInvoices(); await new Promise((r) => setTimeout(r, 40));
   assert.match(rooms.get(auto.channel).sent.at(-1), /\$3\.00\*\* was added/); L.adjust(u, -3_000_000, 'test');
 
+  // Closing a deposit that ran out of time: late money still reaches staff.
+  await press(u, 'modal', 'deposit', { amount: '10' });
+  const z = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any;
+  db.prepare('UPDATE invoices SET expires_at = 1 WHERE id = ?').run(z.id); await I.processInvoices(); await press(u, 'button', `inv:close:${z.id}`, {}, z.channel);
+  assert.ok(!rooms.has(z.channel)); assert.equal(I.getInvoice(z.id)!.status, 'cancelled'); mine([[US, z.ltc]]); await I.scanCancelled(); await new Promise((r) => setTimeout(r, 40));
+  assert.equal(I.getInvoice(z.id)!.status, 'review'); assert.match(cards().sent.at(-1).embeds[0].data.title, /Needs a decision/); I.rejectInvoice(z.id, 'boss'); await new Promise((r) => setTimeout(r, 40));
+  const replaced = cards().gone.length;
   // A wrong amount goes to staff, who can credit it from Discord.
   await press(u, 'modal', 'deposit', { amount: '10' });
   const x = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any;
@@ -296,7 +308,7 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   assert.match(cards().sent.at(-1).embeds[0].data.title, /Needs a decision/);
   for (const b of ['approve', 'reject']) assert.match((await press(u, 'button', `inv:${b}:${x.id}`)).replies[0], /Only staff/);
   assert.match((await press(u, 'modal', `invok:${x.id}`, { amount: '999', txid: '' })).replies[0], /Only staff/);
-  assert.equal(cards().gone.length, 1, 'the quiet card is replaced by one that notifies');
+  assert.equal(cards().gone.length, replaced + 1, 'the quiet card is replaced by one that notifies');
   const m = (await press('boss', 'button', `inv:approve:${x.id}`, {}, '', true)).modal; assert.equal(m.components[0].components[0].value, '2.00');
   await press('boss', 'modal', `invok:${x.id}`, { amount: '2', txid: '' }, '', true); assert.equal(L.balance(u), 7_000_000);
   assert.match(cards().edits.at(-1).embeds[0].data.title, /Approved/);

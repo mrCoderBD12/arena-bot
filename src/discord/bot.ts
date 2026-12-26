@@ -9,7 +9,7 @@ import { bus } from '../bus.ts';
 import { config } from '../config.ts';
 import { db, getSetting, setSetting, sha256 } from '../db.ts';
 import { balance, currentOwner, ensureUser, getUser, history, isLocked, UserError } from '../ledger.ts';
-import { approveInvoice, cancelInvoice, createInvoice, getInvoice, rejectInvoice, setInvoiceChannel, submitPayment, type Invoice } from '../invoices.ts';
+import { approveInvoice, cancelInvoice, channelClosed, createInvoice, getInvoice, rejectInvoice, setInvoiceChannel, submitPayment, type Invoice } from '../invoices.ts';
 import { getPending, getTip } from '../ltc/explorer.ts';
 import { getPrice } from '../ltc/price.ts';
 import { enqueue, flagsOf, getMatch, issueKey, leaveQueue, openMatchOf, queueCounts, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
@@ -110,7 +110,7 @@ export async function startBot() {
   async function closeFinished(table: 'invoices' | 'withdrawals', user: string) {
     for (const r of db.prepare(`SELECT id, channel FROM ${table} WHERE user_id = ? AND channel IS NOT NULL AND status NOT IN ('open','checking','review','requested')`).all(user) as { id: number; channel: string }[]) {
       try { await (await client.channels.fetch(r.channel))?.delete(); } catch { /* already gone */ }
-      db.prepare(`UPDATE ${table} SET channel = NULL WHERE id = ?`).run(r.id);
+      db.prepare(`UPDATE ${table} SET channel = NULL WHERE id = ?`).run(r.id); if (table === 'invoices') channelClosed(r.id);
     }
   }
   const dollars = (i: ModalSubmitInteraction) => { try { return parseUsd(i.fields.getTextInputValue('amount')); } catch (e) { throw new UserError((e as Error).message); } };
@@ -330,6 +330,7 @@ export async function startBot() {
     if (what === 'close') {
       if (v.channel !== i.channelId || ['open', 'checking', 'review'].includes(v.status) || (v.user_id !== i.user.id && !isStaff(i))) throw new UserError('This channel cannot be closed yet.');
       await i.deferUpdate();
+      channelClosed(id);
       return i.channel?.delete();
     }
     if (v.user_id !== i.user.id) throw new UserError('Only the player who made this deposit can do that.');
@@ -392,7 +393,7 @@ export async function startBot() {
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       const v = await submitPayment(Number(i.customId.split(':')[1]), i.user.id, i.fields.getTextInputValue('txid'));
       return i.editReply(v.status === 'paid' ? `✅ ${formatUsd(v.credit!)} was added. Your balance is **${formatUsd(balance(i.user.id))}**.`
-        : v.status === 'checking' ? '⏳ Your payment is real and matches. It is added after it confirms.' : '🛡️ Your payment was found, but staff have to check it.');
+        : v.status === 'checking' ? `⏳ Your transaction is real and matches. It is added after ${config.confirmations} confirmations.` : '🛡️ Your payment was found, but staff have to check it.');
     }
     if (i.customId === 'replacekey') return i.reply(quiet(ui.safekeyReply(replaceSafekey(i.user.id, i.fields.getTextInputValue('key')))));
     if (i.customId === 'recover') {
@@ -469,10 +470,10 @@ export async function startBot() {
     if (t) setTimeout(() => void t.edit({ locked: true, archived: true }).catch(() => {}), 5 * 60_000).unref();
   }));
   /** Updates the card in a payment channel and, if something is worth a ping, says so below it. */
-  const updateRoom = async (room: string | null, message: string | null, card: { embeds: object[]; components: object[] }, ping?: string) => {
+  const updateRoom = async (room: string | null, message: string | null, card: { embeds: object[]; components: object[] }, ping?: string, keep = false) => {
     const c = room ? (await client.channels.fetch(room).catch(() => null)) as TextChannel | null : null;
     if (!c || !message) return false;
-    await c.messages.edit(message, { ...card, attachments: [] } as object);
+    await c.messages.edit(message, { ...card, ...(keep ? {} : { attachments: [] }) } as object); // the QR code stays while the invoice is open
     if (ping) await c.send(ping);
     return true;
   };
@@ -482,9 +483,9 @@ export async function startBot() {
     const owner = currentOwner(v.user_id);
     const text = v.status === 'paid' ? `✅ <@${owner}> **${formatUsd(v.credit!)}** was added to your account. Your balance is **${formatUsd(balance(owner))}**.`
       : v.status === 'rejected' ? `<@${v.user_id}> This deposit was not accepted.` : v.status === 'expired' ? `<@${v.user_id}> The time to pay is over.`
-      : v.status === 'checking' ? `⏳ <@${v.user_id}> Payment found. **${formatUsd(v.credit!)}** is added after ${config.confirmations} confirmations.`
+      : v.status === 'checking' ? `⏳ <@${v.user_id}> Transaction verified. **${formatUsd(v.credit!)}** is added after ${config.confirmations} confirmations.`
       : v.status === 'review' ? `🛡️ <@${v.user_id}> Payment found, but staff have to check it.` : undefined;
-    const shown = await updateRoom(v.channel, v.message, ui.invoiceCard(v), text);
+    const shown = await updateRoom(v.channel, v.message, ui.invoiceCard(v), text, v.status === 'open');
     if (v.status === 'paid' && (!shown || owner !== v.user_id)) await dm(owner, `Your deposit of ${formatUsd(v.credit!)} was added. Balance: ${formatUsd(balance(owner))}.`);
   }));
   bus.on('withdrawal:requested', safely(async ({ id, notes }) => {
@@ -515,9 +516,9 @@ export async function startBot() {
       const c = room && message ? (await client.channels.fetch(room).catch(() => null)) as TextChannel | null : null;
       await c?.messages.edit(message!, { embeds, components } as object).catch(() => {});
     };
-    for (const v of db.prepare(`SELECT * FROM invoices WHERE channel IS NOT NULL AND staff_message IS NULL AND status IN ('open','checking','review')`).all() as Invoice[]) {
+    for (const v of db.prepare(`SELECT * FROM invoices WHERE channel IS NOT NULL AND status IN ('open','checking','review')`).all() as Invoice[]) {
       await edit(v.channel, v.message, ui.invoiceCard(v));
-      await staffCard(v);
+      if (!v.staff_message) await staffCard(v);
     }
     for (const { id } of db.prepare(`SELECT id FROM withdrawals WHERE channel IS NOT NULL AND status = 'requested'`).all() as { id: number }[]) {
       const w = getWithdrawal(id)!;
@@ -530,7 +531,7 @@ export async function startBot() {
     for (const table of ['invoices', 'withdrawals'])
       for (const r of db.prepare(`SELECT id, channel FROM ${table} WHERE channel IS NOT NULL AND closed_at < ? AND status NOT IN ('open','checking','review','requested') LIMIT 20`).all(old) as { id: number; channel: string }[]) {
         try { await (await client.channels.fetch(r.channel))?.delete(); } catch (e) { if ((e as { code?: number }).code !== 10003) { console.error('Could not remove a payment channel:', (e as Error).message); continue; } } // 10003: already gone
-        db.prepare(`UPDATE ${table} SET channel = NULL WHERE id = ?`).run(r.id);
+        db.prepare(`UPDATE ${table} SET channel = NULL WHERE id = ?`).run(r.id); if (table === 'invoices') channelClosed(r.id);
       }
   });
   /** Match threads are deleted some days after the match. Held matches keep theirs until staff decide. */

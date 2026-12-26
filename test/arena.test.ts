@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-Object.assign(process.env, { DB_PATH: ':memory:', LTC_NETWORK: 'testnet', STAKES_USD: '0,1,5', FEE_PERCENT: '5', LTC_CONFIRMATIONS: '6' });
+Object.assign(process.env, { DB_PATH: ':memory:', LTC_NETWORK: 'testnet', STAKES_USD: '0,1,5', FEE_PERCENT: '5' });
 const { db } = await import('../src/db.ts');
 const L = await import('../src/ledger.ts');
 const M = await import('../src/matches.ts');

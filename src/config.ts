@@ -27,7 +27,7 @@ export const config = {
   /** Every deposit goes to this one address. The bot never has its private key. */
   ltcAddress: env('LTC_ADDRESS'),
   explorerUrl: env('LTC_EXPLORER_API', network === 'mainnet' ? 'https://litecoinspace.org/api' : 'https://litecoinspace.org/testnet/api').replace(/\/$/, ''),
-  confirmations: num('LTC_CONFIRMATIONS', 6, 1, 100),
+  confirmations: num('DEPOSIT_CONFIRMATIONS', 3, 1, 100),
   /** How long the LTC amount of a deposit stays valid. */
   invoiceMinutes: num('INVOICE_MINUTES', 60, 10, 1440),
   minDeposit: parseUsd(env('MIN_DEPOSIT_USD', '0.5')),

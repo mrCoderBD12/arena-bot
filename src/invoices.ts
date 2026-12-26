@@ -19,9 +19,9 @@ export interface Invoice {
   status: 'open' | 'checking' | 'review' | 'paid' | 'rejected' | 'expired' | 'cancelled';
   txid: string | null; vout: number | null; received: number | null; credit: number | null; reason: string | null;
   channel: string | null; message: string | null; staff_message: string | null; by_staff: string | null;
-  created_at: number; expires_at: number; closed_at: number | null; missing_since: number | null; start_height: number | null; pending: string | null;
+  created_at: number; expires_at: number; closed_at: number | null; missing_since: number | null; start_height: number | null; pending: string | null; extended: number;
 }
-const HOUR = 3_600_000;
+const HOUR = 3_600_000, EXTRA = 10 * 60_000;
 export const getInvoice = (id: number) => db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as Invoice | undefined;
 const changed = (id: number) => { const i = getInvoice(id)!; bus.emit('invoice', i); return i; };
 
@@ -56,6 +56,12 @@ export function cancelInvoice(id: number, user: string): Invoice {
   if (!db.prepare(`UPDATE invoices SET status = 'cancelled', closed_at = ? WHERE id = ? AND user_id = ? AND status IN ('open','expired')`).run(Date.now(), id, user).changes)
     throw new UserError('This deposit can no longer be cancelled.');
   return changed(id);
+}
+
+/** Its channel is gone, and with it the button for the transaction ID. So the bot looks for late money itself, for staff. */
+export function channelClosed(id: number) {
+  const v = getInvoice(id)!;
+  if (v.status === 'expired') cancelInvoice(id, v.user_id);
 }
 
 /** Accepts a transaction ID, or an explorer link that contains one. */
@@ -133,7 +139,14 @@ function settle(inv: Invoice, tx: Tx, tip: number): boolean {
 }
 
 const busy = new Set<number>();
-/** The player says "I paid". Checks the blockchain, then credits, waits for confirmations, or asks staff. */
+/** A transaction ID that does not match gives ten more minutes, once: the LTC price of the invoice stays fixed meanwhile. */
+function mismatch(id: number, why: string): UserError {
+  const more = db.prepare(`UPDATE invoices SET extended = 1, expires_at = expires_at + ? WHERE id = ? AND status = 'open' AND extended = 0`).run(EXTRA, id).changes > 0;
+  const inv = more ? changed(id) : getInvoice(id)!, until = `<t:${Math.floor(inv.expires_at / 1000)}:R>`;
+  return new UserError(`${why}\n${more ? `**You get 10 more minutes.** Check the transaction ID and submit it again. Time ends ${until}.` : inv.status === 'open' ? `Check the transaction ID and submit it again. Time ends ${until}.` : 'Check the transaction ID and submit it again, or call staff.'}`);
+}
+
+/** The player pastes the transaction ID. Checks it on the blockchain, then credits, waits for confirmations, or asks staff. */
 export async function submitPayment(id: number, user: string, text: string): Promise<Invoice> {
   const txid = readTxid(text), inv = getInvoice(id);
   if (!inv || inv.user_id !== user) throw new UserError('This is not your deposit.');
@@ -146,8 +159,10 @@ export async function submitPayment(id: number, user: string, text: string): Pro
       console.error('Deposit check:', (e as Error).message);
       throw new UserError('The blockchain cannot be checked right now. Your payment is safe. Submit it again in a few minutes.');
     }
-    if (!tx) throw new UserError(`This transaction was not found on Litecoin ${config.network}. If you just paid, wait a minute and submit again.`);
-    const claimed = claim(id, user, tx, Date.now() > inv.expires_at - 60_000 ? await getPrice() : null);
+    if (!tx) throw mismatch(id, `This transaction was not found on Litecoin ${config.network}. If you just paid, wait a minute first.`);
+    const price = Date.now() > inv.expires_at - 60_000 ? await getPrice() : null;
+    let claimed: Invoice;
+    try { claimed = claim(id, user, tx, price); } catch (e) { throw e instanceof UserError && ['open', 'expired'].includes(getInvoice(id)!.status) ? mismatch(id, e.message) : e; }
     if (claimed.status === 'review' || !settle(claimed, tx, tip)) changed(id);
     return getInvoice(id)!;
   } finally { busy.delete(id); }
@@ -182,40 +197,23 @@ export const rivals = (inv: Invoice) => (db.prepare(`SELECT user_id FROM invoice
   .all(inv.txid, inv.vout, inv.id, inv.user_id) as { user_id: string }[]).map((r) => r.user_id);
 
 /**
- * Finds payments without the player doing anything. The exact amount shows whose a payment is.
- * A different one counts only if nobody else can have sent it. Closed invoices are watched for three more days, so late money is not lost.
+ * Players submit their transaction ID themselves. Only a cancelled deposit has no place for that any more,
+ * so a payment to one is looked for during three days and given to staff. This never adds money by itself.
  */
-export async function scanAddress() {
-  const watch = db.prepare(`SELECT * FROM invoices WHERE status = 'open' OR (status IN ('expired','cancelled') AND created_at > ?)`).all(Date.now() - 72 * HOUR) as Invoice[];
-  if (!watch.length) return;
-  const tip = await getTip();
+export async function scanCancelled() {
+  const watch = db.prepare(`SELECT * FROM invoices WHERE status = 'cancelled' AND created_at > ?`).all(Date.now() - 72 * HOUR) as Invoice[];
   for (const address of new Set(watch.map((i) => i.address))) {
     const mine = new Map(watch.filter((i) => i.address === address).map((i) => [i.ltc, i])), script = addressScript(address, config.network);
-    const txs = await getAddressTxs(address, (t) => [...mine.values()].every((i) => tooOld(i, t)));
-    for (const tx of txs) {
+    for (const tx of await getAddressTxs(address, (t) => [...mine.values()].every((i) => tooOld(i, t))))
       for (const [vout, out] of tx.vout.entries()) {
         const inv = out.scriptpubkey === script ? mine.get(out.value) : undefined;
-        if (!inv || tooOld(inv, tx) || taken(tx.txid, vout) || busy.has(inv.id)) continue;
+        if (!inv || tooOld(inv, tx) || taken(tx.txid, vout)) continue;
         try {
-          const late = inv.status !== 'open' || Date.now() > inv.expires_at - 60_000;
-          const claimed = claim(inv.id, inv.user_id, tx, late ? await getPrice() : null);
+          claim(inv.id, inv.user_id, tx, await getPrice());
           mine.delete(out.value);
-          if (claimed.status === 'review' || !settle(claimed, tx, tip)) changed(inv.id);
+          changed(inv.id);
         } catch (e) { console.error(`Deposit #${inv.id}:`, (e as Error).message); }
       }
-    }
-    // Whatever is left has an amount nobody was asked for.
-    for (const { id } of mine.values()) {
-      const inv = getInvoice(id)!;
-      if (inv.status !== 'open' || Date.now() > inv.expires_at - 60_000 || busy.has(id)) continue;
-      const tx = txs.find((t) => !tooOld(inv, t) && t.vout.some((o, vout) => o.scriptpubkey === script && !taken(t.txid, vout)
-        && !db.prepare('SELECT 1 FROM invoices WHERE ltc = ? OR (txid = ? AND vout = ?)').get(o.value, t.txid, vout) && sureOf(inv, t, o.value)));
-      if (!tx) continue;
-      try {
-        const claimed = claim(id, inv.user_id, tx, null);
-        if (claimed.status === 'review' || !settle(claimed, tx, tip)) changed(id);
-      } catch (e) { console.error(`Deposit #${id}:`, (e as Error).message); }
-    }
   }
 }
 
@@ -241,7 +239,7 @@ export async function processInvoices(now = Date.now()) {
 }
 export async function startInvoices() {
   for (;;) {
-    for (const step of [scanAddress, processInvoices])
+    for (const step of [scanCancelled, processInvoices])
       try { await step(); } catch (e) { console.error('Deposit check:', (e as Error).message); }
     await new Promise((r) => setTimeout(r, 20_000));
   }
