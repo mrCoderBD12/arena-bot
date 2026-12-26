@@ -49,7 +49,7 @@ export const walletPanel = () => ({
 
 export const howTo = () => ({ embeds: [embed(GREEN, '📖  How to play', [
   `**♟️ Chess**\nNormal rules. Each side has ${config.chessMinutes} minutes, plus ${config.chessIncrement} seconds for every move. If your time runs out, you lose.`,
-  '**🎲 Ludo**\nRoll a 6 to bring a token out. A 6, a capture or a token reaching home gives another roll. Three sixes in a row lose the turn. Stars and start squares are safe. All four tokens home wins.',
+  '**🎲 Ludo**\nTap the dice. Roll a 6 to bring a token out. A 6, a capture or a token reaching home gives another roll. Three sixes in a row lose the turn. Stars and coloured start squares are safe. Two of your tokens on one square make a block that cannot be captured or passed. All four tokens home wins.',
   `**⏱️ Missing a turn**\nIn Ludo the game moves for you, and the third miss in a row loses. If a player does not join within ${config.joinMinutes} minutes, both stakes are refunded.`,
 ].join('\n\n'))] });
 
@@ -135,10 +135,13 @@ export function fraudCard(m: Match) {
   };
 }
 
+/** Only staff can use these, wherever they are shown. */
+const decide = (kind: 'inv' | 'wd', id: number) => row(btn(`${kind}:approve:${id}`, '✅', 'Approve', ButtonStyle.Success), btn(`${kind}:reject:${id}`, '⛔', 'Reject', ButtonStyle.Danger));
+
 export const withdrawalCard = (w: Withdrawal, notes: string[]) => ({
   embeds: [embed(notes.length ? AMBER : SLATE, `📤  Withdrawal #${w.id}`, `<@${w.user_id}> wants **${formatUsd(w.amount)}**\nSend exactly **${formatLtc(w.ltc)}** to:\n\`\`\`\n${w.address}\n\`\`\``)
     .addFields({ name: 'Checks', value: notes.join('\n') || 'Nothing unusual' })],
-  components: [row(btn(`wd:paid:${w.id}`, '✅', 'Mark as paid', ButtonStyle.Success), btn(`wd:reject:${w.id}`, '✖️', 'Reject and return', ButtonStyle.Danger))],
+  components: [decide('wd', w.id)],
 });
 
 const input = (id: string, label: string, placeholder: string, max: number) =>
@@ -163,8 +166,14 @@ export const adminReply = (key: string) => ({
   content: 'Your admin panel link. It works once, within 10 minutes. Do not share it.',
   components: [row(new ButtonBuilder().setStyle(ButtonStyle.Link).setEmoji('🖥️').setLabel('Open admin panel').setURL(`${config.publicUrl}/admin.html#${key}`))],
 });
-export const paidModal = (id: string) => new ModalBuilder().setCustomId(`paid:${id}`).setTitle(`Withdrawal #${id}`)
-  .addComponents(input('txid', 'Transaction ID you sent', '64 hex characters', 64));
+const optional = (id: string, label: string, placeholder: string) =>
+  new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(placeholder).setMaxLength(200).setStyle(TextInputStyle.Short).setRequired(false));
+export const approveWithdrawalModal = (id: number) => new ModalBuilder().setCustomId(`wdok:${id}`).setTitle(`Approve withdrawal #${id}`)
+  .addComponents(optional('txid', 'Transaction ID (optional)', 'Send the LTC first, then approve'));
+export const approveDepositModal = (v: Invoice) => new ModalBuilder().setCustomId(`invok:${v.id}`).setTitle(`Approve deposit #${v.id}`)
+  .addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId('amount').setLabel('Dollars to add to the player').setValue(((v.credit ?? v.usd) / 1_000_000).toFixed(2)).setMaxLength(12).setStyle(TextInputStyle.Short).setRequired(true)),
+    optional('txid', 'Transaction ID (optional)', 'Stops the payment from being used again'));
 
 export function reportCard(title: string, r: ReturnType<typeof report>) {
   const f = (name: string, value: string | number) => ({ name, value: String(value), inline: true });
@@ -196,29 +205,33 @@ export function invoiceCard(v: Invoice) {
           { name: '3️⃣  Press "I paid"', value: 'Then paste the transaction ID from your wallet.' },
           { name: 'Pay before', value: when(v.expires_at), inline: true }, { name: 'Rate', value: `1 LTC = ${formatUsd(Math.round(v.price / 10_000) * 10_000)}`, inline: true })
         .setImage('attachment://pay.png')],
-      components: [row(submit, btn(`inv:amount:${v.id}`, '🔢', 'Copy amount'), btn(`inv:address:${v.id}`, '📋', 'Copy address'), btn(`inv:cancel:${v.id}`, '✖️', 'Cancel', ButtonStyle.Danger))],
+      components: [row(submit, btn(`inv:amount:${v.id}`, '🔢', 'Copy amount'), btn(`inv:address:${v.id}`, '📋', 'Copy address'), btn(`inv:cancel:${v.id}`, '✖️', 'Cancel'), btn(`inv:help:${v.id}`, '🛟', 'Call staff')), decide('inv', v.id)],
     };
-    case 'checking': return { embeds: [embed(AMBER, `⏳  Deposit ${title}`, `Payment found. ${formatUsd(v.credit!)} is added by itself after ${config.confirmations} confirmations, usually within ${Math.ceil(config.confirmations * 2.5 / 5) * 5 + 5} minutes. You can leave this channel.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
-    case 'review': return { embeds: [embed(AMBER, `🛡️  Deposit ${title}`, `${v.reason === 'late' ? 'This payment came after the invoice ended.' : `You sent ${formatLtc(v.received!)}, but this invoice asked for ${formatLtc(v.ltc)}.`} Staff will check it. Please post a screenshot from your wallet that shows the payment.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)))] };
-    case 'paid': return { embeds: [embed(GREEN, `✅  Deposit ${title}`, `**${formatUsd(v.credit!)} was added to your balance.**`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!)), btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
+    case 'checking': return { embeds: [embed(AMBER, `⏳  Deposit ${title}`, `Payment found. ${formatUsd(v.credit!)} is added by itself after ${config.confirmations} confirmations, usually within ${Math.ceil(config.confirmations * 2.5 / 5) * 5 + 5} minutes. You can leave this channel.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!))), decide('inv', v.id)] };
+    case 'review': return { embeds: [embed(AMBER, `🛡️  Deposit ${title}`, `${v.reason === 'late' ? 'This payment came after the invoice ended.' : `You sent ${formatLtc(v.received!)}, but this invoice asked for ${formatLtc(v.ltc)}.`} Staff will check it. Please post a screenshot from your wallet that shows the payment.`).addFields(paid)], components: [row(link('View payment', txUrl(v.txid!))), decide('inv', v.id)] };
+    case 'paid': return { embeds: [embed(GREEN, `✅  Deposit ${title}`, `**${formatUsd(v.credit!)} was added to your balance.**${v.reason === 'manual' ? '\nApproved by staff.' : ''}`).addFields(v.txid ? [paid] : [])], components: [row(...(v.txid ? [link('View payment', txUrl(v.txid))] : []), btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
     case 'rejected': return { embeds: [embed(RED, `✖️  Deposit ${title}`, v.reason === 'gone' ? 'This payment disappeared from the network before it was confirmed, so nothing was added.' : 'Staff did not accept this payment.')], components: [closeRow('inv', v.id)] };
-    case 'expired': return { embeds: [embed(SLATE, `⌛  Deposit ${title}`, '**Time is up. Do not pay this invoice now.** Close it and make a new deposit.\nIf you already paid, press "I paid".')], components: [row(submit, btn(`inv:close:${v.id}`, '🗑️', 'Close channel'))] };
+    case 'expired': return { embeds: [embed(SLATE, `⌛  Deposit ${title}`, '**Time is up. Do not pay this invoice now.** Close it and make a new deposit.\nIf you already paid, press "I paid".')], components: [row(submit, btn(`inv:help:${v.id}`, '🛟', 'Call staff'), btn(`inv:close:${v.id}`, '🗑️', 'Close channel')), decide('inv', v.id)] };
     case 'cancelled': return { embeds: [embed(SLATE, `✖️  Deposit ${title}`, 'Cancelled.')], components: [closeRow('inv', v.id)] };
   }
 }
 
-/** For staff, when a payment does not match its invoice. */
+const STATE = { open: 'Waiting for payment', checking: 'Confirming on the blockchain', review: 'Needs a decision', paid: 'Approved', rejected: 'Rejected', expired: 'Time is up', cancelled: 'Cancelled' };
+/** For staff: every deposit that was submitted or where the player asked for help. */
 export function reviewCard(v: Invoice) {
-  const others = rivals(v);
+  const others = v.txid ? rivals(v) : [], done = ['paid', 'rejected', 'cancelled'].includes(v.status);
   return {
-    embeds: [embed(others.length ? RED : AMBER, `📥  Deposit #${v.id} needs a decision`, [
+    embeds: [embed(v.status === 'paid' ? GREEN : done ? SLATE : others.length ? RED : AMBER, `📥  Deposit #${v.id}: ${STATE[v.status]}`, [
       `<@${v.user_id}>${v.channel ? ` in <#${v.channel}>` : ''}`,
-      v.reason === 'late' ? '**Paid too late.** The value uses the price when it was submitted.' : '**Wrong amount.** Anyone can copy a payment from the blockchain, so ask for proof from the wallet before you credit it.',
+      ...(v.by_staff ? [`Decided by <@${v.by_staff}>`] : []),
+      ...(v.status !== 'review' ? [] : [v.reason === 'late' ? '**Paid too late.** The value uses the price when it was submitted.' : '**Wrong amount.** Anyone can copy a payment from the blockchain, so ask for proof from the wallet first.']),
+      ...(!done && !v.txid ? ['No transaction ID yet. Check your wallet before you approve.'] : []),
       ...(others.length ? [`⚠️ Also claimed by ${others.map((o) => `<@${o}>`).join(', ')}`] : []),
     ].join('\n')).addFields(
-      { name: 'Asked for', value: `${formatLtc(v.ltc)}\n${formatUsd(v.usd)}`, inline: true }, { name: 'Received', value: `${formatLtc(v.received!)}\n${formatUsd(v.credit!)}`, inline: true },
-      { name: 'Payment', value: `\`${v.txid}\`` })],
-    components: [row(btn(`inv:credit:${v.id}`, '✅', `Credit ${formatUsd(v.credit!)}`, ButtonStyle.Success), btn(`inv:reject:${v.id}`, '✖️', 'Reject', ButtonStyle.Danger), link('View payment', txUrl(v.txid!)))],
+      { name: 'Asked for', value: `${formatUsd(v.usd)}\n${formatLtc(v.ltc)}`, inline: true },
+      ...(v.credit ? [{ name: v.status === 'paid' ? 'Added' : 'Received', value: `${formatUsd(v.credit)}${v.received ? `\n${formatLtc(v.received)}` : ''}`, inline: true }] : []),
+      ...(v.txid ? [{ name: 'Payment', value: `\`${v.txid}\`` }] : []))],
+    components: [...(done ? [] : [decide('inv', v.id)]), ...(v.txid ? [row(link('View payment', txUrl(v.txid)))] : [])],
     allowedMentions: { parse: [] },
   };
 }
@@ -226,7 +239,7 @@ export function reviewCard(v: Invoice) {
 export function withdrawalStatus(w: Withdrawal) {
   const to = { name: 'To', value: `\`\`\`\n${w.address}\n\`\`\`` };
   const title = `#${w.id}, ${formatUsd(w.amount)}`;
-  if (w.status === 'requested') return { embeds: [embed(AMBER, `📤  Withdrawal ${title}`, `Staff will send **${formatLtc(w.ltc)}**. This channel updates when it is paid.\nCheck the address now. If it is wrong, write here before staff pay.`).addFields(to)], components: [] };
-  if (w.status === 'paid') return { embeds: [embed(GREEN, `✅  Withdrawal ${title}`, `**${formatLtc(w.ltc)} was sent.**`).addFields(to, { name: 'Payment', value: `\`${w.txid}\`` })], components: [row(link('View payment', txUrl(w.txid!)), btn(`wdr:close:${w.id}`, '🗑️', 'Close channel'))] };
+  if (w.status === 'requested') return { embeds: [embed(AMBER, `📤  Withdrawal ${title}`, `Staff will send **${formatLtc(w.ltc)}**. This channel updates when it is paid.\nCheck the address now. If it is wrong, write here before staff pay.`).addFields(to)], components: [decide('wd', w.id)] };
+  if (w.status === 'paid') return { embeds: [embed(GREEN, `✅  Withdrawal ${title}`, `**${formatLtc(w.ltc)} was sent.**`).addFields(to, ...(w.txid ? [{ name: 'Payment', value: `\`${w.txid}\`` }] : []))], components: [row(...(w.txid ? [link('View payment', txUrl(w.txid))] : []), btn(`wdr:close:${w.id}`, '🗑️', 'Close channel'))] };
   return { embeds: [embed(RED, `✖️  Withdrawal ${title}`, `Staff rejected this. ${formatUsd(w.amount)} is back in your balance.`)], components: [closeRow('wdr', w.id)] };
 }

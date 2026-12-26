@@ -35,10 +35,20 @@ export function die(seeds: Seeds, n: number): number {
   }
 }
 
+/** Two tokens of one colour on a normal square form a block: the opponent cannot capture, land on or pass it. */
+function blocked(s: LudoState, seat: Seat, from: number, to: number): boolean {
+  const foe = other(seat);
+  for (let p = Math.max(from + 1, 0); p <= to; p++) {
+    const cell = ringCell(seat, p);
+    if (cell !== null && !SAFE.has(cell) && s.tokens[foe].filter((t) => ringCell(foe, t) === cell).length > 1) return true;
+  }
+  return false;
+}
+
 export function legalTokens(s: LudoState): number[] {
   if (s.phase !== 'move' || s.die === null) return [];
   const d = s.die;
-  return s.tokens[s.turn].flatMap((p, i) => ((p === -1 ? d === 6 : p + d <= HOME && p !== HOME) ? [i] : []));
+  return s.tokens[s.turn].flatMap((p, i) => ((p === -1 ? d === 6 : p + d <= HOME && p !== HOME && !blocked(s, s.turn, p, p + d)) ? [i] : []));
 }
 
 function pass(s: LudoState, now: number, again: boolean) {

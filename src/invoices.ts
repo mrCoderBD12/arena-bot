@@ -18,7 +18,7 @@ export interface Invoice {
   /** open → checking → paid. A wrong amount or late payment goes to review first. */
   status: 'open' | 'checking' | 'review' | 'paid' | 'rejected' | 'expired' | 'cancelled';
   txid: string | null; vout: number | null; received: number | null; credit: number | null; reason: string | null;
-  channel: string | null; message: string | null; by_staff: string | null;
+  channel: string | null; message: string | null; staff_message: string | null; by_staff: string | null;
   created_at: number; expires_at: number; closed_at: number | null; missing_since: number | null;
 }
 const HOUR = 3_600_000;
@@ -63,7 +63,7 @@ export function readTxid(text: string): string {
   if (!found) throw new UserError('That is not a transaction ID. It has 64 letters and numbers. Your wallet shows it in the payment details, sometimes as "TXID" or "hash".');
   return found[0].toLowerCase();
 }
-const taken = (txid: string, vout: number) => !!db.prepare('SELECT 1 FROM used_outputs WHERE txid = ? AND vout = ?').get(txid, vout)
+const taken = (txid: string, vout: number) => !!db.prepare('SELECT 1 FROM used_outputs WHERE txid = ? AND vout IN (?, -1)').get(txid, vout)
   || !!db.prepare(`SELECT 1 FROM invoices WHERE txid = ? AND vout = ? AND status IN ('checking','paid')`).get(txid, vout);
 
 /** Ties a payment to an invoice, or says why not. */
@@ -131,16 +131,30 @@ export async function submitPayment(id: number, user: string, text: string): Pro
   } finally { busy.delete(id); }
 }
 
-/** Staff decide a payment that did not match. A credited one still has to confirm. */
-export function decideInvoice(id: number, staff: string, credit: boolean): Invoice {
+const DECIDABLE = ['open', 'checking', 'review', 'expired', 'rejected'];
+/** Staff add the money at once, without waiting for the blockchain, after seeing the payment themselves. */
+export function approveInvoice(id: number, staff: string, usd: number, txidText = ''): Invoice {
+  const txid = txidText.trim() ? readTxid(txidText) : null;
   db.transaction(() => {
     const inv = getInvoice(id);
-    if (!inv || inv.status !== 'review') throw new UserError('This deposit was already decided.');
-    if (credit && taken(inv.txid!, inv.vout!)) throw new UserError('This transaction was already used for another deposit.');
-    db.prepare('UPDATE invoices SET status = ?, by_staff = ?, closed_at = ? WHERE id = ?').run(credit ? 'checking' : 'rejected', staff, credit ? null : Date.now(), id);
+    if (!inv || !DECIDABLE.includes(inv.status)) throw new UserError('This deposit was already decided.');
+    const known = txid ?? inv.txid;
+    // Without the blockchain the output number is unknown, so any earlier use of this transaction counts, except by this deposit.
+    if (known && db.prepare(`SELECT 1 FROM used_outputs WHERE txid = @t AND (@v IS NULL OR vout = @v) UNION SELECT 1 FROM invoices WHERE txid = @t AND id != @id AND status IN ('checking','paid') AND (@v IS NULL OR vout IS NULL OR vout = @v)`)
+      .get({ t: known, v: known === inv.txid ? inv.vout : null, id })) throw new UserError('This transaction was already used for another deposit.');
+    const vout = known === inv.txid ? inv.vout : null;
+    db.prepare(`UPDATE invoices SET status = 'paid', credit = ?, txid = ?, vout = ?, reason = 'manual', by_staff = ?, closed_at = ? WHERE id = ?`).run(usd, known, vout, staff, Date.now(), id);
+    if (known) db.prepare('INSERT INTO used_outputs(txid, vout) VALUES (?, ?)').run(known, vout ?? -1); // -1: the whole transaction
+    transfer('external', currentOwner(inv.user_id), usd, 'deposit', `manual:${id}`);
   })();
   return changed(id);
 }
+export function rejectInvoice(id: number, staff: string): Invoice {
+  if (!db.prepare(`UPDATE invoices SET status = 'rejected', reason = 'staff', by_staff = ?, closed_at = ? WHERE id = ? AND status IN ('open','checking','review','expired')`).run(staff, Date.now(), id).changes)
+    throw new UserError('This deposit was already decided.');
+  return changed(id);
+}
+
 /** Other invoices waiting on the same payment: someone is claiming money that is not theirs. */
 export const rivals = (inv: Invoice) => (db.prepare(`SELECT user_id FROM invoices WHERE txid = ? AND vout = ? AND id != ? AND user_id != ?`)
   .all(inv.txid, inv.vout, inv.id, inv.user_id) as { user_id: string }[]).map((r) => r.user_id);

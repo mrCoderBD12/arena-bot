@@ -8,13 +8,13 @@ import { bus } from '../bus.ts';
 import { config } from '../config.ts';
 import { db, getSetting, setSetting } from '../db.ts';
 import { balance, currentOwner, ensureUser, getUser, history, isLocked, UserError } from '../ledger.ts';
-import { cancelInvoice, createInvoice, decideInvoice, getInvoice, setInvoiceChannel, submitPayment } from '../invoices.ts';
+import { approveInvoice, cancelInvoice, createInvoice, getInvoice, rejectInvoice, setInvoiceChannel, submitPayment, type Invoice } from '../invoices.ts';
 import { getPrice } from '../ltc/price.ts';
 import { enqueue, getMatch, issueKey, leaveQueue, openMatchOf, queueCounts, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
 import { formatLtc, formatUsd, ltcAmount, parseUsd } from '../money.ts';
 import { leaderboard, player, report } from '../report.ts';
 import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel } from '../withdrawals.ts';
-import { issueAdminKey } from '../admin.ts';
+import { issueAdminKey, log } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
 import * as ui from './ui.ts';
 
@@ -194,9 +194,11 @@ export async function startBot() {
       }
       case 'wd': {
         needStaff(i);
-        if (a === 'paid') return i.showModal(ui.paidModal(b));
-        const w = closeWithdrawal(Number(b), me, null);
-        return i.update({ content: `Rejected by <@${me}>. ${formatUsd(w.amount)} was returned.`, components: [], allowedMentions: { parse: [] } });
+        if (getWithdrawal(Number(b))?.status !== 'requested') throw new UserError('This withdrawal was already closed.');
+        if (a === 'approve' || a === 'paid') return i.showModal(ui.approveWithdrawalModal(Number(b)));
+        await i.deferUpdate();
+        closeWithdrawal(Number(b), me, false);
+        return log(me, `rejected withdrawal #${b}`);
       }
     }
   }
@@ -217,13 +219,29 @@ export async function startBot() {
     return i.showModal(ui.depositModal());
   }
 
+  const called = new Map<number, number>();
+  /** Posts a deposit in the staff channel, or updates the card that is already there. */
+  async function staffCard(v: Invoice, ping = false) {
+    const c = await channel('withdrawals');
+    if (!c) return;
+    const card = ui.reviewCard(v), role = getSetting('staffRole');
+    const old = getInvoice(v.id)!.staff_message;
+    if (old && await c.messages.edit(old, card).then(() => true, () => false) && !ping) return;
+    if (!ping && v.status !== 'review') return;
+    const msg = await c.send(ping ? { ...card, content: `<@&${role}> <@${v.user_id}> asked for help`, allowedMentions: { roles: [role!] } } : card);
+    db.prepare('UPDATE invoices SET staff_message = ? WHERE id = ?').run(msg.id, v.id);
+  }
+
   async function invoiceButton(i: ButtonInteraction, what: string, id: number) {
     const v = getInvoice(id);
     if (!v) throw new UserError('This deposit no longer exists.');
-    if (what === 'credit' || what === 'reject') {
+    if (['approve', 'credit', 'reject'].includes(what)) {
       needStaff(i);
-      decideInvoice(id, i.user.id, what === 'credit');
-      return i.update({ content: `${what === 'credit' ? `Credited ${formatUsd(v.credit!)}, once it is confirmed,` : 'Rejected'} by <@${i.user.id}>`, components: [], allowedMentions: { parse: [] } });
+      if (v.status === 'paid' || v.status === 'cancelled') throw new UserError('This deposit was already decided.');
+      if (what !== 'reject') return i.showModal(ui.approveDepositModal(v));
+      await i.deferUpdate();
+      rejectInvoice(id, i.user.id);
+      return log(i.user.id, `rejected deposit #${id}`);
     }
     if (what === 'close') {
       if (v.channel !== i.channelId || ['open', 'checking', 'review'].includes(v.status) || (v.user_id !== i.user.id && !isStaff(i))) throw new UserError('This channel cannot be closed yet.');
@@ -231,6 +249,12 @@ export async function startBot() {
       return i.channel?.delete();
     }
     if (v.user_id !== i.user.id) throw new UserError('Only the player who made this deposit can do that.');
+    if (what === 'help') {
+      if (Date.now() - (called.get(id) ?? 0) < 10 * 60_000) throw new UserError('Staff were already called. They will answer here.');
+      called.set(id, Date.now());
+      await staffCard(v, true);
+      return say(i, 'Staff have been called. Post a screenshot of your payment here.');
+    }
     if (what === 'submit') return i.showModal(ui.txidModal(id));
     if (what === 'amount') return say(i, ltcAmount(v.ltc)); // alone in a message, so a phone copies just this
     if (what === 'address') return say(i, v.address);
@@ -287,8 +311,16 @@ export async function startBot() {
       return say(i, `Safekey accepted. Your balance moves to this account <t:${Math.floor(r.ready_at / 1000)}:R>, once any open match or withdrawal is finished.`);
     }
     needStaff(i);
-    const w = closeWithdrawal(Number(i.customId.split(':')[1]), i.user.id, i.fields.getTextInputValue('txid').trim());
-    if (i.isFromMessage()) await i.update({ content: `Paid by <@${i.user.id}>: \`${w.txid}\``, components: [], allowedMentions: { parse: [] } });
+    const id = Number(i.customId.split(':')[1]), txid = i.fields.getTextInputValue('txid');
+    if (i.customId.startsWith('invok:')) {
+      const usd = dollars(i);
+      approveInvoice(id, i.user.id, usd, txid);
+      log(i.user.id, `approved deposit #${id}: ${formatUsd(usd)}`);
+      return say(i, `✅ Deposit #${id} approved. ${formatUsd(usd)} was added.`);
+    }
+    closeWithdrawal(id, i.user.id, true, txid);
+    log(i.user.id, `approved withdrawal #${id}`);
+    return say(i, `✅ Withdrawal #${id} approved.`);
   }
 
   client.on(Events.InteractionCreate, async (i) => {
@@ -345,7 +377,7 @@ export async function startBot() {
     return true;
   };
   bus.on('invoice', safely(async (v) => {
-    if (v.status === 'review') await (await channel('withdrawals'))?.send(ui.reviewCard(v));
+    await staffCard(v);
     if (v.status === 'cancelled') return;
     const owner = currentOwner(v.user_id);
     const text = v.status === 'paid' ? `✅ <@${owner}> **${formatUsd(v.credit!)}** was added to your account. Your balance is **${formatUsd(balance(owner))}**.`
@@ -353,11 +385,16 @@ export async function startBot() {
     const shown = await updateRoom(v.channel, v.message, ui.invoiceCard(v), text);
     if (v.status === 'paid' && (!shown || owner !== v.user_id)) await dm(owner, `Your deposit of ${formatUsd(v.credit!)} was added. Balance: ${formatUsd(balance(owner))}.`);
   }));
-  bus.on('withdrawal:requested', safely(async ({ id, notes }) => (await channel('withdrawals'))?.send(ui.withdrawalCard(getWithdrawal(id)!, notes))));
+  bus.on('withdrawal:requested', safely(async ({ id, notes }) => {
+    const msg = await (await channel('withdrawals'))?.send(ui.withdrawalCard(getWithdrawal(id)!, notes));
+    if (msg) db.prepare('UPDATE withdrawals SET staff_message = ? WHERE id = ?').run(msg.id, id);
+  }));
 
   bus.on('withdrawal:closed', safely(async ({ id }) => {
     const w = getWithdrawal(id)!;
-    const text = w.txid ? `Your withdrawal of ${formatUsd(w.amount)} was sent: ${formatLtc(w.ltc)}. Transaction: ${w.txid}` : `Your withdrawal of ${formatUsd(w.amount)} was rejected and returned to your balance.`;
+    const by = (db.prepare('SELECT by_staff FROM withdrawals WHERE id = ?').get(id) as { by_staff: string }).by_staff;
+    if (w.staff_message) await (await channel('withdrawals'))?.messages.edit(w.staff_message, { ...ui.withdrawalCard(w, []), content: `${w.status === 'paid' ? '✅ Approved' : '⛔ Rejected'} by <@${by}>${w.txid ? `: \`${w.txid}\`` : ''}`, components: [], allowedMentions: { parse: [] } }).catch(() => {});
+    const text = w.status === 'paid' ? `Your withdrawal of ${formatUsd(w.amount)} was sent: ${formatLtc(w.ltc)}.${w.txid ? ` Transaction: ${w.txid}` : ''}` : `Your withdrawal of ${formatUsd(w.amount)} was rejected and returned to your balance.`;
     if (!await updateRoom(w.channel, w.message, ui.withdrawalStatus(w), `<@${w.user_id}> ${text}`)) await dm(w.user_id, text);
   }));
   /** Finished payment channels are removed after a day. The record stays in the database. */

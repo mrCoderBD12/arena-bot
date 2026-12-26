@@ -81,10 +81,28 @@ test('a wrong amount waits for staff, and only one claim can be credited', async
   assert.equal(r.status, 'review'); assert.equal(r.credit, 5_000_000, 'the value that arrived');
   assert.equal((await I.submitPayment(b.id, b.user_id, txid)).status, 'review');
   assert.deepEqual(I.rivals(I.getInvoice(b.id)!), [a.user_id]);
-  I.decideInvoice(a.id, 'staff', true); assert.throws(() => I.decideInvoice(b.id, 'staff', true), /already used/);
-  I.decideInvoice(b.id, 'staff', false); await I.processInvoices();
+  I.approveInvoice(a.id, 'staff', r.credit!); assert.throws(() => I.approveInvoice(b.id, 'staff', 1_000_000), /already used/);
+  I.rejectInvoice(b.id, 'staff'); await I.processInvoices();
   assert.equal(L.balance(a.user_id), 5_000_000); assert.equal(L.balance(b.user_id), 0);
-  assert.throws(() => I.decideInvoice(a.id, 'staff', true), /already decided/);
+  assert.throws(() => I.approveInvoice(a.id, 'staff', 1_000_000), /already decided/);
+});
+
+test('staff can approve or reject by hand at any step, once', async () => {
+  const a = invoice(), txid = pay([[US, a.ltc]]);
+  I.approveInvoice(a.id, 'staff', 12_000_000); assert.equal(L.balance(a.user_id), 12_000_000);
+  assert.throws(() => I.approveInvoice(a.id, 'staff', 12_000_000), /already decided/); assert.throws(() => I.rejectInvoice(a.id, 'staff'), /already decided/);
+  await assert.rejects(I.submitPayment(a.id, a.user_id, txid), /already submitted/, 'the player cannot be paid twice');
+  const thief = invoice(); await assert.rejects(I.submitPayment(thief.id, thief.user_id, txid), /belongs to another/);
+
+  const b = invoice(), t2 = pay([[US, b.ltc]]); // approved while it confirms
+  assert.equal((await I.submitPayment(b.id, b.user_id, t2)).status, 'checking'); I.approveInvoice(b.id, 'staff', b.usd);
+  chain.get(t2).status = { confirmed: true, block_height: tip - 20, block_time: Date.now() / 1000 }; await I.processInvoices();
+  assert.equal(L.balance(b.user_id), 10_000_000, 'not credited again when it confirms');
+
+  const t3 = pay([[US, 7_000_000]], 10), c = invoice(); I.approveInvoice(c.id, 'staff', 5_000_000, t3);
+  const e = invoice(); await assert.rejects(I.submitPayment(e.id, e.user_id, t3), /already used/); assert.throws(() => I.approveInvoice(e.id, 'staff', 1_000_000, t3), /already used/);
+  I.rejectInvoice(e.id, 'staff'); I.approveInvoice(e.id, 'staff', 1_000_000); assert.equal(L.balance(e.user_id), 1_000_000, 'a wrong rejection can be fixed');
+  assert.deepEqual(L.audit(), []);
 });
 
 test('expiry: paid in time still counts, late uses the new price', async () => {
@@ -140,12 +158,13 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   const guild = { id: 'g', members: { me: { id: 'bot' } }, channels: { create: async (o: any) => make(o), cache: { filter: (f: any) => ({ size: [...rooms.values()].filter(f).length }) } } };
   setSetting('staffRole', 'staff'); const desk = make({ name: 'withdrawals' }); setSetting('ch:withdrawals', desk.id);
   const press = async (user: string, kind: 'button' | 'modal', customId: string, fields: Record<string, string> = {}, channelId = '', staff = false) => {
-    const out: any = { replies: [] as string[] }, say = async (m: any) => { out.replies.push(typeof m === 'string' ? m : m.content); };
+    const out: any = { replies: [] as string[] }, say = async (m: any) => { out.replies.push(typeof m === 'string' ? m : m.content); out.done = true; };
     const i: any = Object.assign(new EventEmitter(), { customId, guildId: 'g', guild, channelId, channel: rooms.get(channelId), user: { id: user, displayName: user, username: user },
       memberPermissions: { has: () => staff }, member: { roles: { cache: { has: () => false } } }, fields: { getTextInputValue: (k: string) => fields[k] }, deferred: false, replied: false,
       isRepliable: () => true, isChatInputCommand: () => false, isButton: () => kind === 'button', isStringSelectMenu: () => false, isModalSubmit: () => kind === 'modal', isFromMessage: () => true,
-      reply: say, followUp: say, editReply: say, update: say, showModal: async (m: any) => { out.modal = m.toJSON(); }, deferUpdate: async () => {}, deferReply: async () => { i.deferred = true; } });
-    client.emit('interactionCreate', i); await new Promise((r) => setTimeout(r, 60));
+      reply: say, followUp: say, editReply: say, update: say, showModal: async (m: any) => { out.modal = m.toJSON(); out.done = true; }, deferUpdate: async () => { out.done = true; }, deferReply: async () => { i.deferred = true; } });
+    client.emit('interactionCreate', i); for (let k = 0; k < 300 && !out.done; k++) await new Promise((r) => setTimeout(r, 10)); // the answer comes last
+    await new Promise((r) => setTimeout(r, 40));
     return out;
   };
   const u = player();
@@ -170,15 +189,26 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   const w = db.prepare('SELECT * FROM withdrawals WHERE user_id = ?').get(u) as any, out = rooms.get(w.channel);
   assert.equal(rooms.get(out.parentId).name, '📤 Withdrawals'); assert.equal(w.ltc, 6_250_000);
   assert.match(desk.sent.at(-1).embeds[0].data.description, /\$5\.00.*0\.06250000 LTC/s);
-  await press('boss', 'modal', `paid:${w.id}`, { txid: 'b'.repeat(64) }, '', true);
+  assert.match((await press(u, 'button', `wd:approve:${w.id}`)).replies[0], /Only staff/);
+  assert.equal((await press('boss', 'button', `wd:approve:${w.id}`, {}, out.id, true)).modal.custom_id, `wdok:${w.id}`);
+  await press('boss', 'modal', `wdok:${w.id}`, { txid: '' }, '', true);
+  assert.match(desk.edits.at(-1).content, /Approved by/);
   assert.match(out.sent.at(-1), /was sent/); assert.equal(L.balance(u), 5_000_000);
 
   // A wrong amount goes to staff, who can credit it from Discord.
   await press(u, 'modal', 'deposit', { amount: '10' });
   const x = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any;
   await press(u, 'modal', `txid:${x.id}`, { txid: pay([[US, 2_500_000]], 10) });
-  assert.match(desk.sent.at(-1).embeds[0].data.title, /needs a decision/);
-  assert.match((await press(u, 'button', `inv:credit:${x.id}`)).replies[0], /Only staff/);
-  await press('boss', 'button', `inv:credit:${x.id}`, {}, '', true); await I.processInvoices();
+  assert.match(desk.sent.at(-1).embeds[0].data.title, /Needs a decision/);
+  for (const b of ['approve', 'reject']) assert.match((await press(u, 'button', `inv:${b}:${x.id}`)).replies[0], /Only staff/);
+  assert.match((await press(u, 'modal', `invok:${x.id}`, { amount: '999', txid: '' })).replies[0], /Only staff/);
+  const m = (await press('boss', 'button', `inv:approve:${x.id}`, {}, '', true)).modal; assert.equal(m.components[0].components[0].value, '2.00');
+  await press('boss', 'modal', `invok:${x.id}`, { amount: '2', txid: '' }, '', true); assert.equal(L.balance(u), 7_000_000);
+  assert.match(desk.edits.at(-1).embeds[0].data.title, /Approved/);
+  // Staff reject one the player asked for help with.
+  await press(u, 'modal', 'deposit', { amount: '10' });
+  const y = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any;
+  await press(u, 'button', `inv:help:${y.id}`); assert.match(desk.sent.at(-1).content, /asked for help/);
+  await press('boss', 'button', `inv:reject:${y.id}`, {}, '', true); assert.match(rooms.get(y.channel).edits.at(-1).embeds[0].data.description, /did not accept/);
   assert.equal(L.balance(u), 7_000_000); assert.deepEqual(L.audit(), []);
 });

@@ -1,3 +1,5 @@
+import { COLOUR, drawLudo, isMuted, makeDie, moveTokens, play, setMuted } from './ludo.js';
+
 const $ = (id) => document.getElementById(id);
 const NS = 'http://www.w3.org/2000/svg';
 const svg = (tag, attrs = {}, ...kids) => {
@@ -31,10 +33,11 @@ function connect() {
   const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   sock.onmessage = (e) => {
     const d = JSON.parse(e.data);
-    if (d.t === 'error') return toast(d.message);
-    retry = 0; s = d; skew = d.now - Date.now();
-    if (s.status === 'waiting' && !s.ready[s.seat]) send({ t: 'join', clientSeed: hex(crypto.getRandomValues(new Uint8Array(16))) });
-    render();
+    if (d.t === 'error') { rolling = false; if (s?.game === 'ludo') { dice[s.seat].el.classList.remove('shake'); render(); } return toast(d.message); }
+    retry = 0; skew = d.now - Date.now();
+    if (d.game === 'ludo') { queue.push(d); pump(); } else s = d;
+    if (d.status === 'waiting' && !d.ready[d.seat]) send({ t: 'join', clientSeed: hex(crypto.getRandomValues(new Uint8Array(16))) });
+    if (d.game !== 'ludo') render();
   };
   sock.onclose = (e) => {
     if (sock !== ws) return;
@@ -81,9 +84,12 @@ function render() {
 
 function player(box, seat) {
   const sw = el('span', 'swatch');
-  sw.style.background = s.game === 'chess' ? (seat ? '#14251f' : '#fff') : (seat ? 'var(--blue)' : 'var(--red)');
+  sw.style.background = s.game === 'chess' ? (seat ? '#14251f' : '#fff') : COLOUR[seat];
   const note = seat === s.seat ? 'you' : !s.online[seat] && !over() ? 'offline' : '';
-  box.replaceChildren(sw, el('span', 'name', s.names[seat]), el('span', 'note', note), el('span', 'clock'));
+  const home = s.ludo ? `${s.ludo.tokens[seat].filter((p) => p === 56).length} of 4 home` : '';
+  const text = el('span', 'who'); text.append(el('span', 'name', s.names[seat]), el('span', 'note', [note, home].filter(Boolean).join(', ')));
+  box.replaceChildren(sw, text, el('span', 'clock'), ...(s.game === 'ludo' ? [dice[seat].el] : []));
+  box.classList.toggle('ludo', s.game === 'ludo');
   box.classList.toggle('turn', !!game() && !over() && game().turn === seat);
 }
 
@@ -127,9 +133,9 @@ function status() {
     if (s.chess && s.chess.drawOffer === 1 - s.seat) sub = 'Your opponent offers a draw.';
     if (s.ludo) {
       const l = s.ludo.last;
-      if (mine && s.ludo.phase === 'move') sub = `You rolled ${s.ludo.die}. Pick a token.`;
+      if (mine && s.ludo.phase === 'move') sub = `You rolled ${s.ludo.die}. Tap a token to move it.`;
+      else if (mine) sub = l?.seat === s.seat && l.die ? `${l.note ? l.note + '. ' : ''}Tap the dice to roll again.` : s.ludo.tokens[s.seat].every((p) => p < 0) ? 'Tap the dice. You need a 6 to bring a token out.' : 'Tap the dice to roll.';
       else if (l) sub = `${l.seat === s.seat ? 'You' : s.names[l.seat]} rolled ${l.die}. ${l.note ? l.note + '.' : ''}`;
-      else if (mine) sub = 'Roll a 6 to bring a token out.';
     }
   }
   $('status').replaceChildren(main, el('small', '', sub));
@@ -139,11 +145,7 @@ function controls() {
   const box = $('controls'); const out = [];
   const add = (label, fn, cls = '', off = false) => { const b = el('button', cls, label); b.onclick = fn; b.disabled = off; b.dataset.id = 'c' + label.split(' ')[0]; out.push(b); };
   if (s.status === 'active') {
-    if (s.ludo) {
-      const face = s.ludo.die ?? s.ludo.last?.die;
-      if (face) out.push(die(face, s.ludo.last?.seat ?? 0));
-      add('Roll dice', () => send({ t: 'roll' }), 'primary', !(s.ludo.turn === s.seat && s.ludo.phase === 'roll'));
-    }
+    if (s.ludo) add(isMuted() ? 'Sound off' : 'Sound on', () => { setMuted(!isMuted()); controls(); });
     if (s.chess) add(s.chess.drawOffer === 1 - s.seat ? 'Accept draw' : s.chess.drawOffer === s.seat ? 'Draw offered' : 'Offer draw', () => send({ t: 'draw' }), s.chess.drawOffer === 1 - s.seat ? 'primary' : '', s.chess.drawOffer === s.seat);
     add('Resign', async () => { if (await ask(s.stake ? `Resign and lose your ${usd(s.stake)} stake?` : 'Resign this match?', [{ label: 'Keep playing', value: '', primary: true }, { label: 'Resign', value: 'y' }]) === 'y') send({ t: 'resign' }); });
   }
@@ -234,67 +236,65 @@ async function tap(sq, targets) {
 
 /* ---------- ludo ---------- */
 
-const RED = '#d9503f', BLUE = '#3f7fd0';
-const line = (r, c, dr, dc, n) => Array.from({ length: n }, (_, i) => [r + dr * i, c + dc * i]);
-const RING = [
-  ...line(6, 1, 0, 1, 5), ...line(5, 6, -1, 0, 6), [0, 7], ...line(0, 8, 1, 0, 6), ...line(6, 9, 0, 1, 6), [7, 14],
-  ...line(8, 14, 0, -1, 6), ...line(9, 8, 1, 0, 6), [14, 7], ...line(14, 6, -1, 0, 6), ...line(8, 5, 0, -1, 6), [7, 0], [6, 0],
-];
-const LANE = [line(7, 1, 0, 1, 6), line(7, 13, 0, -1, 6)];
-const YARD = [[[2, 2], [2, 4], [4, 2], [4, 4]], [[11, 11], [11, 13], [13, 11], [13, 13]]].map((y) => y.map(([r, c]) => [r - .5, c - .5]));
-const place = (seat, i, p) => (p < 0 ? YARD[seat][i] : p > 50 ? LANE[seat][p - 51] : RING[(p + seat * 26) % 52]);
-
-function star(r, c) {
-  const pts = Array.from({ length: 10 }, (_, i) => { const a = Math.PI * i / 5 - Math.PI / 2, d = i % 2 ? .15 : .36; return `${c + .5 + d * Math.cos(a)},${r + .5 + d * Math.sin(a)}`; });
-  return svg('polygon', { points: pts.join(' '), fill: 'none', stroke: '#857c61', 'stroke-width': .05 });
+const dice = [makeDie(0), makeDie(1)];
+const queue = [];
+let animating = false, autoFor = -1, rolling = false;
+for (const d of dice) d.el.onclick = roll;
+function roll() {
+  if (!canRoll()) return;
+  rolling = true; dice[s.seat].el.classList.add('shake'); send({ t: 'roll' }); diceState();
+  setTimeout(() => { if (rolling) { rolling = false; dice[s.seat].el.classList.remove('shake'); diceState(); } }, 4000); // the answer got lost
+}
+const canRoll = () => !!s?.ludo && !over() && !animating && !rolling && s.status === 'active' && s.ludo.turn === s.seat && s.ludo.phase === 'roll';
+function diceState() {
+  dice.forEach((d, seat) => {
+    const mine = seat === s.seat;
+    d.el.disabled = !mine || !canRoll();
+    d.el.classList.toggle('ready', mine && canRoll());
+    d.el.classList.toggle('idle', !!s.ludo && s.ludo.turn !== seat && !d.el.classList.contains('rolling'));
+    d.el.setAttribute('aria-label', mine && canRoll() ? 'Roll the dice' : `${mine ? 'Your' : `${s.names[seat]}'s`} dice: ${d.el.dataset.n}`);
+  });
 }
 function ludo() {
   const l = s.ludo ?? { tokens: [[-1, -1, -1, -1], [-1, -1, -1, -1]], legal: [] };
-  const root = svg('svg', { viewBox: '0 0 15 15', role: 'group', 'aria-label': 'Ludo board' });
-  const rect = (r, c, w, h, fill, extra = {}) => root.append(svg('rect', { x: c, y: r, width: w, height: h, fill, ...extra }));
-  rect(0, 0, 15, 15, '#f7f3e6');
-  for (const [r, c, col] of [[0, 0, RED], [9, 9, BLUE], [0, 9, '#ddd6bf'], [9, 0, '#ddd6bf']]) {
-    rect(r, c, 6, 6, col);
-    if (col === RED || col === BLUE) rect(r + 1, c + 1, 4, 4, '#f7f3e6', { rx: .5 });
-  }
-  const edge = { stroke: '#c9c2ab', 'stroke-width': .04 };
-  RING.forEach(([r, c], i) => rect(r, c, 1, 1, i === 0 ? RED : i === 26 ? BLUE : '#fffdf6', edge));
-  [RED, BLUE].forEach((col, k) => LANE[k].slice(0, 5).forEach(([r, c]) => rect(r, c, 1, 1, col, edge)));
-  for (const i of [8, 13, 21, 34, 39, 47]) root.append(star(...RING[i]));
-  rect(6, 6, 3, 3, '#ddd6bf');
-  root.append(svg('polygon', { points: '6,6 7.5,7.5 6,9', fill: RED }), svg('polygon', { points: '9,6 7.5,7.5 9,9', fill: BLUE }));
-  YARD.flat().forEach(([r, c]) => root.append(svg('circle', { cx: c + .5, cy: r + .5, r: .55, fill: '#e6dfc8' })));
+  drawLudo($('board'), s.seat, l.tokens, animating ? [] : l.legal, (token) => { if (!animating) send({ t: 'token', token }); });
+  if (l.last) dice[l.last.seat].set(l.last.die);
+  diceState();
+}
 
-  const stacks = new Map(), all = [];
-  l.tokens.forEach((ts, seat) => ts.forEach((p, i) => {
-    const pos = place(seat, i, p), k = pos.join();
-    stacks.set(k, [...(stacks.get(k) ?? []), all.length]); all.push({ seat, i, p, pos, k });
-  }));
-  const movable = (t) => t.seat === s.seat && l.legal.includes(t.i);
-  // Draw movable tokens last so they are never covered.
-  for (const t of all.map((t, n) => ({ ...t, n })).sort((a, b) => movable(a) - movable(b))) {
-    const st = stacks.get(t.k), n = st.indexOf(t.n), size = st.length > 1 ? .27 : .36;
-    const dx = st.length > 1 ? (n % 2 ? .21 : -.21) : 0, dy = st.length > 2 ? (n > 1 ? .21 : -.21) : 0;
-    const x = t.pos[1] + .5 + dx, y = t.pos[0] + .5 + dy, can = movable(t);
-    const g = svg('g', { class: 'tok' + (can ? ' can' : '') });
-    if (can) {
-      g.append(svg('circle', { class: 'halo', cx: x, cy: y, r: size + .13, fill: '#f3c04a' }), svg('circle', { cx: x, cy: y, r: .5, fill: 'transparent' }));
-      g.setAttribute('role', 'button'); g.setAttribute('tabindex', 0); g.dataset.id = 't' + t.i;
-      g.setAttribute('aria-label', `Move token ${t.i + 1}, ${t.p < 0 ? 'in the yard' : `${56 - t.p} steps from home`}`);
-      const go = () => send({ t: 'token', token: t.i });
-      g.onclick = go; g.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
-    }
-    g.append(svg('circle', { cx: x, cy: y, r: size, fill: t.seat ? BLUE : RED, stroke: '#14251f', 'stroke-width': .06 }), svg('circle', { cx: x, cy: y, r: size * .5, fill: '#fff', opacity: .85 }));
-    root.append(g);
+/** Shows each server update as it would happen on a table: the dice first, then the token. */
+async function pump() {
+  if (animating) return;
+  animating = true;
+  while (queue.length) {
+    const next = queue.shift(), a = s?.id === next.id ? s.ludo : null, b = next.ludo;
+    const steps = a && b ? b.rolls - a.rolls : 9;
+    s = next;
+    // Skip the show after a reconnect, in a hidden tab, or when far behind.
+    if (steps > 1 || document.hidden || queue.length > 5) { render(); continue; }
+    if (steps === 1) {
+      rolling = false;
+      say(`${who(b.last.seat)} rolled…`);
+      await dice[b.last.seat].roll(b.last.die);
+      if (b.last.note) { say(`${who(b.last.seat)} rolled ${b.last.die}`, b.last.note + '.'); await new Promise((ok) => setTimeout(ok, 900)); }
+    } else await moveTokens(s.seat, a.tokens, b.tokens);
+    if (over() && s.winner === s.seat) play('home');
+    render();
   }
-  $('board').replaceChildren(root);
+  animating = false;
+  render();
+  autoMove();
 }
-function die(n, seat) {
-  const d = svg('svg', { class: 'die', viewBox: '0 0 10 10', role: 'img', 'aria-label': `Dice: ${n}` }, svg('rect', { x: .3, y: .3, width: 9.4, height: 9.4, rx: 2, fill: '#fffdf4' }));
-  const on = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] }[n];
-  for (const k of on) d.append(svg('circle', { cx: 2.5 + (k % 3) * 2.5, cy: 2.5 + Math.floor(k / 3) * 2.5, r: .9, fill: seat ? BLUE : RED }));
-  return d;
+const who = (seat) => (seat === s.seat ? 'You' : s.names[seat]);
+const say = (main, sub = '') => $('status').replaceChildren(main, el('small', '', sub || '\u00a0'));
+/** With only one real choice there is nothing to decide, so the token moves by itself. */
+function autoMove() {
+  const l = s.ludo;
+  if (!l?.legal.length || over() || autoFor === l.rolls || new Set(l.legal.map((i) => l.tokens[s.seat][i])).size > 1) return;
+  autoFor = l.rolls;
+  setTimeout(() => { if (s.ludo?.rolls === l.rolls && s.ludo.phase === 'move') send({ t: 'token', token: l.legal[0] }); }, 250);
 }
+document.addEventListener('keydown', (e) => { if (e.key === ' ' && e.target === document.body && canRoll()) { e.preventDefault(); roll(); } });
 
 /* ---------- start ---------- */
 

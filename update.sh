@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 [ -f .env ] || { echo "No .env file yet. Run: cp .env.example .env && nano .env"; exit 1; }
 if [ "${1:-}" != "--no-pull" ]; then
   echo "==> Downloading the newest code"
+  # npm sometimes rewrites package-lock.json, which would block the download. Changes are kept in the stash.
+  git diff --quiet HEAD || git stash
   git pull --ff-only
   exec bash update.sh --no-pull # continue with the new version of this script
 fi

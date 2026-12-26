@@ -150,6 +150,8 @@ if (addColumn('withdrawals', 'ltc', 'INTEGER')) db.exec('UPDATE withdrawals SET 
 addColumn('withdrawals', 'channel', 'TEXT');
 addColumn('withdrawals', 'message', 'TEXT');
 addColumn('withdrawals', 'closed_at', 'INTEGER');
+addColumn('withdrawals', 'staff_message', 'TEXT'); // the card in the staff channel
+addColumn('invoices', 'staff_message', 'TEXT');
 addColumn('safekeys', 'hint', 'TEXT'); // last 4 characters, so staff can tell keys apart
 
 /**

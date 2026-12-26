@@ -91,6 +91,11 @@ test('ludo: rules', () => {
   s.tokens[1][0] = 34; s.phase = 'move'; s.die = 5;
   ludo.ludoMove(s, 0, 0, 0);
   assert.equal(s.tokens[1][0], 34); assert.equal(s.turn, 1);
+  // two together are a block: no capture, no passing; a single token can be passed
+  const b = ludo.newLudo(0, 0); b.tokens = [[1, -1, -1, -1], [29, 29, -1, -1]]; b.phase = 'move';
+  for (const [die, ok] of [[1, 1], [2, 0], [4, 0]] as const) { b.die = die; assert.equal(ludo.legalTokens(b).length, ok, `die ${die}`); }
+  b.tokens[1] = [29, 30, -1, -1]; b.die = 4; assert.deepEqual(ludo.legalTokens(b), [0]);
+  b.tokens = [[6, -1, -1, -1], [34, 34, -1, -1]]; assert.deepEqual(ludo.legalTokens(b), [0], 'no block on a safe square');
   // exact roll home and win
   const w = ludo.newLudo(0, 1);
   w.tokens[1] = [56, 56, 56, 53]; w.phase = 'move'; w.die = 4;
@@ -192,9 +197,10 @@ test('withdrawals reserve money and close once', () => {
   assert.throws(() => W.requestWithdrawal(u, to, 50_000_000, PRICE), /Not enough/);
   const id = W.requestWithdrawal(u, to, 5_000_000, PRICE);
   assert.equal(L.balance(u), 5_000_000); assert.equal(W.getWithdrawal(id)!.ltc, 6_250_000);
-  W.closeWithdrawal(id, 'staff', null); assert.equal(L.balance(u), 10_000_000);
-  assert.throws(() => W.closeWithdrawal(id, 'staff', null), /already closed/);
-  W.closeWithdrawal(W.requestWithdrawal(u, to, 5_000_000, PRICE), 'staff', 'f'.repeat(64)); assert.equal(L.balance(u), 5_000_000);
+  W.closeWithdrawal(id, 'staff', false); assert.equal(L.balance(u), 10_000_000);
+  assert.throws(() => W.closeWithdrawal(id, 'staff', true), /already closed/);
+  W.closeWithdrawal(W.requestWithdrawal(u, to, 5_000_000, PRICE), 'staff', true, 'f'.repeat(64)); assert.equal(L.balance(u), 5_000_000);
+  const w = W.closeWithdrawal(W.requestWithdrawal(u, to, 5_000_000, PRICE), 'staff', true); assert.equal(w.status, 'paid'); assert.equal(w.txid, null); assert.deepEqual(L.audit(), []);
 });
 
 test('web: login needed, origin checked, seed hidden during play', async () => {
@@ -225,8 +231,8 @@ test('discord: commands and every card build', async () => {
   const { report } = await import('../src/report.ts');
   assert.equal(commands.length, 8);
   const cards: any[] = [ui.lobbyPanel(), ui.walletPanel(), ui.rules(), ui.safekeyMenu(true), ui.safekeyMenu(false), ui.adminReply("A"), ui.stakePicker('chess'), ui.keyReply('AAAA-BBBB-CCCC'), ui.reportCard('x', report(0, Date.now() + 1)),
-    ui.withdrawalCard({ id: 1, user_id: '1', address: 'x', amount: 5, status: 'requested', txid: null, ltc: 5, channel: null, message: null, at: 0, closed_at: null }, [])];
+    ui.withdrawalCard({ id: 1, user_id: '1', address: 'x', amount: 5, status: 'requested', txid: null, ltc: 5, channel: null, message: null, staff_message: null, at: 0, closed_at: null }, [])];
   for (const m of db.prepare('SELECT * FROM matches').all() as any[]) { cards.push(ui.matchCard(m)); if (m.ended_at) cards.push(ui.resultCard(m)); if (m.risk) cards.push(ui.fraudCard(m)); }
   for (const c of cards) for (const x of [...(c.embeds ?? []), ...(c.components ?? [])]) x.toJSON();
-  ui.withdrawModal().toJSON(); ui.recoverModal().toJSON(); ui.replaceKeyModal().toJSON(); ui.paidModal('1').toJSON();
+  ui.withdrawModal().toJSON(); ui.recoverModal().toJSON(); ui.replaceKeyModal().toJSON(); ui.approveWithdrawalModal(1).toJSON();
 });

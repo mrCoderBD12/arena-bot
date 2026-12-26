@@ -145,12 +145,14 @@ const views = {
       two(v.name, `#${v.id}, ${when(v.created_at)}`), el('strong', 'num', two(usd(v.credit ?? v.usd), ltc(v.received ?? v.ltc))),
       v.txid ? el('span', 'mono addr', v.txid) : el('span', 'soft', 'Not submitted'),
       v.status === 'review' ? two(status(v.status), v.reason === 'late' ? 'Paid too late' : `Wrong amount, asked ${ltc(v.ltc)}`) : status(v.status),
-      v.status === 'review' ? acts(act('Credit', 'credit-deposit', v.id, { text: `Add ${usd(v.credit)} to ${v.name}?\nAnyone can copy a payment from the blockchain. First see proof from the player's wallet.` }, 'primary'),
-        act('Reject', 'reject-deposit', v.id, { text: `Reject this deposit from ${v.name}?`, danger: true })) : '',
+      ['open', 'checking', 'review', 'expired'].includes(v.status) ? acts(act('Approve', 'approve-deposit', v.id, {
+        text: `Add money to ${v.name} now?\nCheck your own wallet first. Anyone can copy a transaction ID from the blockchain.`,
+        fields: [{ label: 'Dollars to add', value: ((v.credit ?? v.usd) / 1e6).toFixed(2) }, { label: 'Transaction ID (optional)', value: v.txid ?? '', maxLength: 64, required: false }] }, 'primary'),
+      act('Reject', 'reject-deposit', v.id, { text: `Reject this deposit from ${v.name}?`, danger: true })) : '',
     ]), 'No deposits yet.'))],
   withdrawals: () => [flush(table(['Player', ['Amount', 'right'], 'Send to', 'Status', ''], d.withdrawals.map((w) => [
     two(w.name, when(w.at)), el('strong', 'num', two(usd(w.amount), ltc(w.ltc))), el('span', 'mono addr', w.address), w.txid ? two(status(w.status), el('span', 'mono', w.txid.slice(0, 16) + '…')) : status(w.status),
-    w.status === 'requested' ? acts(act('Mark as paid', 'paid', w.id, { text: `First send ${ltc(w.ltc)} from your wallet to\n${w.address}`, fields: [{ label: 'Transaction ID', placeholder: '64 characters', minLength: 64, maxLength: 64 }] }, 'primary'),
+    w.status === 'requested' ? acts(act('Approve', 'paid', w.id, { text: `First send ${ltc(w.ltc)} from your wallet to\n${w.address}`, fields: [{ label: 'Transaction ID (optional)', placeholder: '64 characters', maxLength: 64, required: false }] }, 'primary'),
       act('Reject', 'reject', w.id, { text: `Reject and return ${usd(w.amount)} to ${w.name}?`, danger: true })) : '',
   ]), 'No withdrawals yet.'))],
   matches: () => [flush(table(['Match', 'Players', ['Stake', 'right'], 'Status', ''], d.matches.map((m) => [

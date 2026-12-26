@@ -6,7 +6,7 @@ import { getUser, isLocked, transfer, UserError } from './ledger.ts';
 import { addressScript } from './ltc/address.ts';
 import { formatUsd, usdToLtc } from './money.ts';
 
-export interface Withdrawal { id: number; user_id: string; address: string; /** Dollars. */ amount: number; /** What staff send. */ ltc: number; status: string; txid: string | null; channel: string | null; message: string | null; at: number; closed_at: number | null }
+export interface Withdrawal { id: number; user_id: string; address: string; /** Dollars. */ amount: number; /** What staff send. */ ltc: number; status: string; txid: string | null; channel: string | null; message: string | null; staff_message: string | null; at: number; closed_at: number | null }
 export const getWithdrawal = (id: number) => db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(id) as Withdrawal | undefined;
 
 /** Reserves the money at once. Staff pay it from their own wallet, so this server holds no private key. */
@@ -31,13 +31,15 @@ export function requestWithdrawal(user: string, address: string, amount: number,
 export const setWithdrawalChannel = (id: number, channel: string, message: string) =>
   void db.prepare('UPDATE withdrawals SET channel = ?, message = ? WHERE id = ?').run(channel, message, id);
 
-export function closeWithdrawal(id: number, staff: string, txid: string | null): Withdrawal {
-  if (txid !== null && !/^[0-9a-f]{64}$/i.test(txid)) throw new UserError('A transaction ID is 64 hex characters.');
+/** Staff approve (after sending the LTC) or reject. The transaction ID is optional but useful as proof. */
+export function closeWithdrawal(id: number, staff: string, approve: boolean, txid: string | null = null): Withdrawal {
+  txid = txid?.trim() || null;
+  if (txid && !/^[0-9a-f]{64}$/i.test(txid)) throw new UserError('A transaction ID is 64 hex characters.');
   const closed = db.transaction(() => {
     const w = getWithdrawal(id);
     if (!w || w.status !== 'requested') throw new UserError('This withdrawal was already closed.');
-    db.prepare('UPDATE withdrawals SET status = ?, txid = ?, by_staff = ?, closed_at = ? WHERE id = ?').run(txid ? 'paid' : 'rejected', txid, staff, Date.now(), id);
-    transfer('escrow', txid ? 'external' : w.user_id, w.amount, txid ? 'withdraw' : 'withdraw_return', String(id));
+    db.prepare('UPDATE withdrawals SET status = ?, txid = ?, by_staff = ?, closed_at = ? WHERE id = ?').run(approve ? 'paid' : 'rejected', approve ? txid : null, staff, Date.now(), id);
+    transfer('escrow', approve ? 'external' : w.user_id, w.amount, approve ? 'withdraw' : 'withdraw_return', String(id));
     return getWithdrawal(id)!;
   })();
   bus.emit('withdrawal:closed', { id });

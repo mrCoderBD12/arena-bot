@@ -7,7 +7,8 @@ import { adjustBalance, adminLogin, adminLogout, adminOf, backupTo, clearDatabas
 import { getUser, UserError } from '../ledger.ts';
 import { cancelMatch, resolveHeld, setFrozen } from '../matches.ts';
 import { decideRecovery, issueSafekey, resetSafekey } from '../recovery.ts';
-import { decideInvoice } from '../invoices.ts';
+import { approveInvoice, rejectInvoice } from '../invoices.ts';
+import { formatUsd, parseUsd } from '../money.ts';
 import { closeWithdrawal } from '../withdrawals.ts';
 
 interface Tools { limited(ip: string): boolean; secure: boolean; cookies(h?: string): Record<string, string> }
@@ -61,9 +62,16 @@ export function adminRoutes(app: Express, { limited, secure, cookies }: Tools) {
     switch (action) {
       case 'release': case 'refund': case 'freeze-both': resolveHeld(id, action === 'freeze-both' ? 'freeze' : action); break;
       case 'cancel': cancelMatch(id); break;
-      case 'paid': closeWithdrawal(Number(id), admin, String(value ?? '').trim()); break;
-      case 'reject': closeWithdrawal(Number(id), admin, null); break;
-      case 'credit-deposit': case 'reject-deposit': decideInvoice(Number(id), admin, action === 'credit-deposit'); break;
+      case 'paid': closeWithdrawal(Number(id), admin, true, String(value ?? '')); break;
+      case 'reject': closeWithdrawal(Number(id), admin, false); break;
+      case 'approve-deposit': {
+        let usd: number;
+        try { usd = parseUsd(String(value ?? '')); } catch (e) { throw new UserError((e as Error).message); }
+        approveInvoice(Number(id), admin, usd, String(reason ?? ''));
+        log(admin, `approved deposit #${id}: ${formatUsd(usd)}`);
+        return undefined;
+      }
+      case 'reject-deposit': rejectInvoice(Number(id), admin); break;
       case 'freeze': case 'unfreeze': setFrozen(player(), action === 'freeze'); break;
       case 'reset-safekey': if (!resetSafekey(player())) throw new UserError('This player has no safekey.'); break;
       case 'new-safekey': {
