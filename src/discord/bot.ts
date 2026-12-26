@@ -3,10 +3,11 @@ import {
   SlashCommandBuilder, type ButtonInteraction, type ChatInputCommandInteraction, type Guild, type GuildMember,
   type Interaction, type ModalSubmitInteraction, type RepliableInteraction, type StringSelectMenuInteraction, type TextChannel,
 } from 'discord.js';
+import { readFileSync } from 'node:fs';
 import QRCode from 'qrcode';
 import { bus } from '../bus.ts';
 import { config } from '../config.ts';
-import { db, getSetting, setSetting } from '../db.ts';
+import { db, getSetting, setSetting, sha256 } from '../db.ts';
 import { balance, currentOwner, ensureUser, getUser, history, isLocked, UserError } from '../ledger.ts';
 import { approveInvoice, cancelInvoice, createInvoice, getInvoice, rejectInvoice, setInvoiceChannel, submitPayment, type Invoice } from '../invoices.ts';
 import { getPending, getTip } from '../ltc/explorer.ts';
@@ -18,6 +19,7 @@ import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel
 import { issueAdminKey, log } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
 import { pubgTop } from '../tournaments.ts';
+import { loadEmojis, skin } from './emoji.ts';
 import { pubg } from './pubg.ts';
 import * as ui from './ui.ts';
 
@@ -57,17 +59,17 @@ export const commands = [
 
 /** Channel names people see. The key is what the database remembers. */
 export const NAMES: Record<string, string> = {
-  home: '💰 Arena Wallet', wallet: '💰・wallet',
+  home: '💰 Digi Arena Wallet', wallet: '💰・wallet',
   // The chess keys have no prefix, because these were the only game channels at first.
   arena: '♟️ Chess', play: '♟️・play-chess', matches: '⚔️・chess-matches', results: '📢・chess-results', leaderboard: '🏆・chess-leaderboard',
   ludo: '🎲 Ludo', 'ludo-play': '🎲・play-ludo', 'ludo-matches': '⚔️・ludo-matches', 'ludo-results': '📢・ludo-results', 'ludo-leaderboard': '🏆・ludo-leaderboard',
   pubg: '🔫 PUBG', 'pubg-tournaments': '🔫・tournaments', 'pubg-results': '📢・pubg-results', 'pubg-leaderboard': '🏆・pubg-leaderboard',
   deposits: '📥 Deposits', payouts: '📤 Withdrawals',
-  staff: '🛡️ Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', 'pubg-staff': '🔫・pubg-staff', reports: '📈・reports',
+  staff: '🛡️ Digi Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', 'pubg-staff': '🔫・pubg-staff', reports: '📈・reports',
 };
 /** Names given by earlier versions. */
 const OLD_NAMES: Record<string, string[]> = {
-  arena: ['Arena', '🎮 Arena'], staff: ['Arena Staff'], play: ['play', '🎮・play'], matches: ['matches', '🎲・matches'], results: ['results', '📢・results'], leaderboard: ['leaderboard', '🏆・leaderboard'],
+  home: ['💰 Arena Wallet'], arena: ['Arena', '🎮 Arena'], staff: ['Arena Staff', '🛡️ Arena Staff'], play: ['play', '🎮・play'], matches: ['matches', '🎲・matches'], results: ['results', '📢・results'], leaderboard: ['leaderboard', '🏆・leaderboard'],
 };
 const keyOf = (game: Game, key: string) => (game === 'chess' ? key : `ludo-${key}`);
 
@@ -78,13 +80,13 @@ export async function startBot() {
     const id = getSetting(`ch:${name}`);
     return id ? ((await client.channels.fetch(id).catch(() => null)) as TextChannel | null) : null;
   };
-  const dm = (id: string, text: string) => client.users.send(id, text).catch(() => { /* DMs closed */ });
+  const dm = (id: string, text: string) => client.users.send(id, skin(text)).catch(() => { /* DMs closed */ });
   const isStaff = (i: Interaction) => {
     const role = getSetting('staffRole');
     return !!i.memberPermissions?.has(P.Administrator) || (!!role && (i.member as GuildMember).roles.cache.has(role));
   };
   const needStaff = (i: Interaction) => { if (!isStaff(i)) throw new UserError('Only staff can do this.'); };
-  const quiet = <T extends object>(m: T) => ({ ...m, flags: MessageFlags.Ephemeral as const });
+  const quiet = <T extends object>(m: T) => ({ ...m, ...('content' in m && typeof m.content === 'string' && { content: skin(m.content) }), flags: MessageFlags.Ephemeral as const });
   const say = (i: RepliableInteraction, content: string) => i.reply(quiet({ content }));
 
   const makeCategory = async (guild: Guild, key: string) => {
@@ -191,7 +193,7 @@ export async function startBot() {
     }
     if (i.commandName === 'result') return tours.result(i);
     if (i.commandName === 'tournament') return tours.create(i);
-    if (i.commandName === 'balance') return say(i, `Your balance is **${formatUsd(balance(i.user.id))}**.`);
+    if (i.commandName === 'balance') return i.reply(quiet(ui.note('💰  Your balance', `# ${formatUsd(balance(i.user.id))}`)));
     needStaff(i);
     if (i.commandName === 'report') {
       const days = i.options.getInteger('days') ?? 1;
@@ -208,7 +210,7 @@ export async function startBot() {
     const me = i.user.id;
     if (action === 'accept') {
       db.prepare('UPDATE users SET accepted_at = COALESCE(accepted_at, ?) WHERE id = ?').run(Date.now(), me);
-      await i.update({ content: 'Thanks. Press the button you wanted again.', embeds: [], components: [] });
+      await i.update({ ...ui.note('✅  Thanks', 'Press the button you wanted again.', ui.LIME), components: [] });
       return giveSafekey(i);
     }
     if ((['play', 'w'].includes(action!) || i.customId.startsWith('t:join:')) && !getUser(me)!.accepted_at) return i.reply(quiet(ui.rules()));
@@ -267,7 +269,7 @@ export async function startBot() {
 
   async function wallet(i: ButtonInteraction, what: string) {
     const me = i.user.id;
-    if (what === 'balance') return say(i, `Your balance is **${formatUsd(balance(me))}**.`);
+    if (what === 'balance') return i.reply(quiet(ui.note('💰  Your balance', `# ${formatUsd(balance(me))}`)));
     if (what === 'safekey') return i.reply(quiet(isLocked(me) || hasSafekey(me) ? ui.safekeyMenu(isLocked(me)) : ui.safekeyReply(createSafekey(me))));
     if (what === 'replacekey') return i.showModal(ui.replaceKeyModal());
     if (what === 'recover') return i.showModal(ui.recoverModal());
@@ -275,7 +277,7 @@ export async function startBot() {
     if (what === 'withdraw') return i.showModal(ui.withdrawModal());
     if (what === 'history') {
       const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize' };
-      return say(i, history(me).map((h) => `<t:${Math.floor(h.at / 1000)}:d> ${names[h.kind] ?? h.kind}: **${h.dst === me ? '+' : '-'}${formatUsd(h.amount)}**`).join('\n') || 'No activity yet.');
+      return i.reply(quiet(ui.note('🧾  History', history(me).map((h) => `<t:${Math.floor(h.at / 1000)}:d> ${names[h.kind] ?? h.kind}: **${h.dst === me ? '+' : '-'}${formatUsd(h.amount)}**`).join('\n') || 'No activity yet.')));
     }
     if (!config.ltcAddress) throw new UserError('Deposits are not set up yet.');
     return i.showModal(ui.depositModal());
@@ -352,7 +354,7 @@ export async function startBot() {
     const game = i.customId.split(':')[1] as Game;
     const stake = Number(i.values[0]);
     const m = enqueue(i.user.id, game, stake);
-    return i.update({ content: m ? 'Opponent found. Your private thread is opening now. You will be pinged.' : `Looking for a ${ui.GAME[game]} opponent (${stake ? formatUsd(stake) : 'free'}). You will be pinged. The search ends after 10 minutes.`, components: [] });
+    return i.update({ ...ui.note(m ? '🎮  Opponent found' : '⏳  Looking for an opponent', m ? 'Your private thread is opening now. You will be pinged.' : `Looking for a ${ui.GAME[game]} opponent (${stake ? formatUsd(stake) : 'free'}). You will be pinged. The search ends after 10 minutes.`, ui.LIME), components: [] });
   }
 
   async function modal(i: ModalSubmitInteraction) {
@@ -414,7 +416,7 @@ export async function startBot() {
   client.on(Events.InteractionCreate, async (i) => {
     if (!i.isRepliable()) return;
     try {
-      if (i.isButton() && i.customId === 'keysaved') return void (await i.update({ content: '🛡️ Removed. Keep your safekey somewhere safe outside Discord.', components: [] })); // pressed in a DM
+      if (i.isButton() && i.customId === 'keysaved') return void (await i.update({ content: skin('🛡️ Removed. Keep your safekey somewhere safe outside Discord.'), components: [] })); // pressed in a DM
       if (i.guildId !== config.guildId) return void (await say(i, 'This bot only works in its own server.'));
       ensureUser(i.user.id, i.user.displayName, i.user.username);
       if (i.isChatInputCommand()) await command(i);
@@ -487,11 +489,19 @@ export async function startBot() {
   bus.on('withdrawal:closed', safely(async ({ id }) => {
     const w = getWithdrawal(id)!;
     const by = (db.prepare('SELECT by_staff FROM withdrawals WHERE id = ?').get(id) as { by_staff: string }).by_staff;
-    if (w.staff_message) await (await channel('withdrawals'))?.messages.edit(w.staff_message, { ...ui.withdrawalCard(w, []), content: `${w.status === 'paid' ? '✅ Approved' : '⛔ Rejected'} by <@${by}>${w.txid ? `: \`${w.txid}\`` : ''}`, components: [], allowedMentions: { parse: [] } }).catch(() => {});
+    if (w.staff_message) await (await channel('withdrawals'))?.messages.edit(w.staff_message, { ...ui.withdrawalCard(w, []), content: skin(`${w.status === 'paid' ? '✅ Approved' : '⛔ Rejected'} by <@${by}>${w.txid ? `: \`${w.txid}\`` : ''}`), components: [], allowedMentions: { parse: [] } }).catch(() => {});
     const text = w.status === 'paid' ? `Your withdrawal of ${formatUsd(w.amount)} was sent: ${formatLtc(w.ltc)}.${w.txid ? ` Transaction: ${w.txid}` : ''}` : `Your withdrawal of ${formatUsd(w.amount)} was rejected and returned to your balance.`;
     if (!await updateRoom(w.channel, w.message, ui.withdrawalStatus(w), `<@${w.user_id}> ${text}`)) await dm(w.user_id, text);
   }));
   /** Brings payments opened by an earlier version up to date: current buttons for the player, a card for staff. */
+  /** Posted panels follow the code: after an update they are edited once, without /setup. */
+  const refreshPanels = safely(async () => {
+    for (const [key, panel] of [['wallet', ui.walletPanel()], ['play', ui.lobbyPanel('chess')], ['ludo-play', ui.lobbyPanel('ludo')]] as const) {
+      const id = getSetting(`msg:${key}`), now = sha256(JSON.stringify(panel) + panel.files.map((f) => sha256(readFileSync(f.attachment, 'base64'))));
+      if (!id || getSetting(`panel:${key}`) === now) continue;
+      try { await (await (await channel(key))?.messages.fetch(id))?.edit(panel as object); setSetting(`panel:${key}`, now); } catch (e) { console.error(`Could not update ${key}:`, (e as Error).message); }
+    }
+  });
   const refreshOpen = safely(async () => {
     if (!getSetting('staffRole')) return; // /setup was not run yet
     await depositDesk();
@@ -531,7 +541,7 @@ export async function startBot() {
       done: `<@${r.oldId}> was recovered to <@${r.newId}>.`,
       denied: `Recovery of <@${r.oldId}> by <@${r.newId}> was denied.`,
     }[r.status];
-    if (r.status === 'pending') await dm(r.oldId, 'Someone used the safekey of your arena account to move it to another Discord account. If this was not you, open the wallet channel, press **Safekey**, then **This was not me**.');
+    if (r.status === 'pending') await dm(r.oldId, 'Someone used the safekey of your Digi Arena account to move it to another Discord account. If this was not you, open the wallet channel, press **Safekey**, then **This was not me**.');
     if (r.status === 'done') await dm(r.newId, `Your account was recovered. Balance: ${formatUsd(balance(r.newId))}. Create a new safekey in the wallet channel.`);
     if (r.status === 'denied') await dm(r.newId, 'Staff denied your account recovery.');
     await (await channel('fraud-alerts'))?.send({ content: text, allowedMentions: { parse: [] } });
@@ -563,6 +573,9 @@ export async function startBot() {
       const guild = await c.guilds.fetch(config.guildId);
       await guild.commands.set(commands);
       console.log(`Discord bot online as ${c.user.tag} in ${guild.name}`);
+      // Cards posted before this is done have ordinary emojis. A slow upload must not hold up everything else.
+      await Promise.race([loadEmojis(c).catch((e) => console.error('Emojis were not uploaded, so ordinary ones are used:', e.message)), new Promise((r) => setTimeout(r, 120_000).unref())]);
+      refreshPanels();
       daily();
       setInterval(daily, 60_000);
       refreshOpen();

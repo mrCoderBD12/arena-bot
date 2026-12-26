@@ -279,7 +279,7 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   assert.match((await press(u, 'modal', 'withdraw', { amount: '5', address: wallet(7) })).replies[0], new RegExp(`one withdrawal at a time.*<#${w2.channel}>`));
   W.closeWithdrawal(w2.id, 'boss', false); assert.equal(L.balance(u), 5_000_000);
   // This player accepted the terms before safekeys were sent, so the first deposit brought one.
-  assert.equal(dms.length, 1); assert.match(dms[0].content, /arena safekey/);
+  assert.equal(dms.length, 1); assert.match(dms[0].content, /Digi Arena safekey/);
   // Found by itself: the player only pays.
   await press(u, 'modal', 'deposit', { amount: '3' });
   const auto = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any; assert.equal(auto.start_height, tip);

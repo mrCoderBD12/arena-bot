@@ -1,4 +1,4 @@
-# Arena bot
+# Digi Arena bot
 
 A Discord bot and website for 1v1 Chess and Ludo and staff-run PUBG tournaments, with one Litecoin wallet for all of them.
 
@@ -105,3 +105,7 @@ At 60 or more the payout is held for staff. Change it with `FRAUD_HOLD_SCORE`. T
 ## Before using real LTC
 
 Staked Ludo is gambling in most countries, and staked chess is in some. Holding players' coins can also need a licence, and Discord bans illegal gambling. Get legal advice for your country and your players' countries first. The 18+ button is a self-declaration, not an age or location check.
+
+## Emojis and pictures
+
+The drawings are in `assets/`. On its first start the bot uploads the emojis to itself (names start with `digi_`), so the server needs no emoji slots. To replace one, change its PNG, delete the old one under **Emojis** in the Discord Developer Portal, and restart. `assets/draw.cjs` draws all of them. Discord allows no custom emojis in channel names, footers and forms.

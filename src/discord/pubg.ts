@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, AttachmentBuilder, ButtonStyle, EmbedBuilder, escapeMarkdown, MessageFlags, ModalBuilder, TextInputBuilder, TextInputStyle,
+  ActionRowBuilder, AttachmentBuilder, ButtonStyle, escapeMarkdown, MessageFlags, ModalBuilder, TextInputBuilder, TextInputStyle,
   type ButtonInteraction, type ChatInputCommandInteraction, type ModalSubmitInteraction, type TextChannel,
 } from 'discord.js';
 import { log } from '../admin.ts';
@@ -11,14 +11,14 @@ import {
   cancelTournament, createTournament, enterResults, entriesOf, entryOf, getTournament, joinTournament, leaveTournament, linesOf, parseDelay,
   payTournament, playedBy, prizeFor, prizesOf, SEATS, sendRoom, type Mode, type Tournament,
 } from '../tournaments.ts';
-import { btn, row } from './ui.ts';
+import { skin } from './emoji.ts';
+import { AMBER, btn, embed, LIME, RED, row, VIOLET } from './ui.ts';
 
-const GREEN = 0x1f8a5b, AMBER = 0xd9902f, SLATE = 0x3d4b5c;
 const MODE: Record<Mode, string> = { solo: 'Solo', duo: 'Duo', squad: 'Squad' };
 const MEDAL = ['🥇', '🥈', '🥉'];
 const at = (ms: number) => `<t:${Math.floor(ms / 1000)}:f>\n<t:${Math.floor(ms / 1000)}:R>`;
 const field = (name: string, value: string) => ({ name, value, inline: true });
-const quiet = <T extends object>(m: T) => ({ ...m, flags: MessageFlags.Ephemeral as const });
+const quiet = <T extends object>(m: T) => ({ ...m, ...('content' in m && typeof m.content === 'string' && { content: skin(m.content) }), flags: MessageFlags.Ephemeral as const });
 const dollars = (text: string) => { try { return parseUsd(text); } catch (e) { throw new UserError((e as Error).message); } };
 const orZero = (text: string | null) => (!text?.trim() || /^\$?0+(\.0*)?$/.test(text.trim()) ? 0 : dollars(text));
 const prizeText = (t: Tournament) => [...prizesOf(t).map((p, i) => `${MEDAL[i] ?? `**${i + 1}.**`} ${formatUsd(p)}`), ...(t.kill_prize ? [`🎯 ${formatUsd(t.kill_prize)} per kill`] : [])].join('\n');
@@ -35,12 +35,11 @@ const STATE = { open: '🟢 Open', closed: '🔒 Joining closed', review: '🕓 
 export function tournamentCard(t: Tournament) {
   const n = entriesOf(t.id).length, over = t.status === 'done' || t.status === 'cancelled';
   return {
-    embeds: [new EmbedBuilder().setColor(t.status === 'open' ? GREEN : over ? SLATE : AMBER).setTitle(`🔫  ${escapeMarkdown(t.title)}`)
-      .setDescription(t.status === 'cancelled' ? `**Cancelled:** ${t.reason}. Entry fees were returned.` : t.status === 'done' ? winners(t, 10)
+    embeds: [embed(t.status === 'open' ? LIME : t.status === 'cancelled' ? RED : over ? VIOLET : AMBER, `🔫  ${escapeMarkdown(t.title)}`, t.status === 'cancelled' ? `**Cancelled:** ${t.reason}. Entry fees were returned.` : t.status === 'done' ? winners(t, 10)
         : t.status === 'open' ? `Joining closes <t:${Math.floor(t.closes_at / 1000)}:R>. You can leave until then.${t.mode === 'solo' ? '' : ' One player joins and pays for the whole team, and receives its prize.'}`
-        : t.room_id ? 'The room is open. Press **Room details**. After the match, send your screenshot with `/result`.' : 'Wait here. You are pinged when the room is open.')
-      .addFields(field('Status', STATE[t.status]), field('Starts', at(t.starts_at)), field('Mode', `${MODE[t.mode]}, ${t.map}`),
-        field('Entry fee', t.fee ? `${formatUsd(t.fee)}${t.mode === 'solo' ? '' : ' per team'}` : 'Free'), field(t.mode === 'solo' ? 'Players' : 'Teams', `${n} of ${t.slots}\nMinimum ${t.min}`), field('Prizes', prizeText(t)))
+        : t.room_id ? 'The room is open. Press **Room details**. After the match, send your screenshot with `/result`.' : 'Wait here. You are pinged when the room is open.', t.status === 'done' ? 'trophy' : 'drop')
+      .addFields(field('Status', STATE[t.status]), field('📅  Starts', at(t.starts_at)), field('🎮  Mode', `${MODE[t.mode]}, ${t.map}`),
+        field('🎫  Entry fee', t.fee ? `${formatUsd(t.fee)}${t.mode === 'solo' ? '' : ' per team'}` : 'Free'), field(t.mode === 'solo' ? '👀  Players' : '👀  Teams', `${n} of ${t.slots}\nMinimum ${t.min}`), field('🏆  Prizes', prizeText(t)))
       .setFooter({ text: `Tournament ${t.id}. Not run or sponsored by PUBG.` })],
     components: over || t.status === 'review' ? [] : [t.status === 'open' && !t.room_id
       ? row(btn(`t:join:${t.id}`, '✅', 'Join', ButtonStyle.Success), btn(`t:leave:${t.id}`, '🚪', 'Leave'), btn(`t:mine:${t.id}`, '🎫', 'My slot'))
@@ -60,9 +59,9 @@ export function tournamentDesk(t: Tournament) {
   const list = btn(`t:list:${t.id}`, '📋', 'Player list'), cancel = btn(`t:cancel:${t.id}`, '🚫', 'Cancel', ButtonStyle.Danger);
   const room = btn(`t:setroom:${t.id}`, '🔑', t.room_id ? 'Change room' : 'Send room', t.room_id ? ButtonStyle.Secondary : ButtonStyle.Primary);
   return {
-    embeds: [new EmbedBuilder().setColor(t.status === 'review' ? AMBER : t.status === 'done' ? GREEN : SLATE).setTitle(`🔫  #${t.id} ${escapeMarkdown(t.title)}`).setDescription(next)
-      .addFields(field('Status', STATE[t.status]), field('Starts', at(t.starts_at)), field('Joined', `${n} of ${t.slots}, minimum ${t.min}`),
-        field('Fees collected', formatUsd(n * t.fee)), ...(t.results ? [field('Prizes to pay', formatUsd(total))] : [field('Prizes', prizeText(t))]))],
+    embeds: [embed(t.status === 'review' ? AMBER : t.status === 'done' ? LIME : t.status === 'cancelled' ? RED : VIOLET, `🔫  #${t.id} ${escapeMarkdown(t.title)}`, next)
+      .addFields(field('Status', STATE[t.status]), field('📅  Starts', at(t.starts_at)), field('👀  Joined', `${n} of ${t.slots}, minimum ${t.min}`),
+        field('💰  Fees collected', formatUsd(n * t.fee)), ...(t.results ? [field('💸  Prizes to pay', formatUsd(total))] : [field('🏆  Prizes', prizeText(t))]))],
     components: t.status === 'open' ? [row(room, list, cancel)]
       : t.status === 'closed' ? [row(...(t.room_id ? [btn(`t:results:${t.id}`, '🏁', 'Enter results', ButtonStyle.Success)] : []), room, list, cancel)]
       : t.status === 'review' ? [row(btn(`t:pay:${t.id}:${t.rev}`, '✅', 'Approve and pay', ButtonStyle.Success), btn(`t:results:${t.id}`, '✏️', 'Change results'), list, cancel)] : [row(list)],
@@ -120,7 +119,7 @@ export function pubg({ channel, isStaff, safely }: PubgTools) {
     await i.deferReply({ flags: MessageFlags.Ephemeral });
     const e = entryOf(t.id, i.user.id)!;
     try {
-      await desk.send({ content: `📸 Tournament #${t.id}, **slot ${e.slot}**: <@${i.user.id}> ${escapeMarkdown(e.name)} (\`${e.pubg_id}\`)`, files: [new AttachmentBuilder(file.url, { name: `slot-${e.slot}.${file.contentType!.slice(6)}` })], allowedMentions: { parse: [] } });
+      await desk.send({ content: skin(`📸 Tournament #${t.id}, **slot ${e.slot}**: <@${i.user.id}> ${escapeMarkdown(e.name)} (\`${e.pubg_id}\`)`), files: [new AttachmentBuilder(file.url, { name: `slot-${e.slot}.${file.contentType!.slice(6)}` })], allowedMentions: { parse: [] } });
     } catch (err) { shots.set(key, n); throw err; }
     return i.editReply('Your screenshot was sent to staff.');
   }
@@ -171,7 +170,7 @@ export function pubg({ channel, isStaff, safely }: PubgTools) {
     const c = await channel('pubg-tournaments'), ids = entriesOf(t.id).map((e) => e.user_id);
     for (let k = 0; k < ids.length; k += 70) {
       const users = ids.slice(k, k + 70);
-      const m = await c?.send({ content: `${text}\n${users.map((u) => `<@${u}>`).join(' ')}`, allowedMentions: { users } });
+      const m = await c?.send({ content: skin(`${text}\n${users.map((u) => `<@${u}>`).join(' ')}`), allowedMentions: { users } });
       if (m) setTimeout(() => void m.delete().catch(() => {}), 3 * 3_600_000).unref();
     }
   }

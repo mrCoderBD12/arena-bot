@@ -168,3 +168,26 @@ test('every Discord button has an emoji and no custom ID repeats in a panel', as
   for (const c of [ui.howTo(), ui.waitingCard([{ game: 'ludo', stake: 0, n: 2 }]), ui.waitingCard([]), ui.profileCard(row(id)!), ui.howTo('chess'), ui.leaderboardCard('ludo', [{ user_id: id, wins: 1, losses: 0 }]), ui.pubgBoard([{ user_id: id, wins: 1, kills: 2, prize: 3 }])]) for (const e of c.embeds) e.toJSON();
   assert.equal(new Set(Object.values(NAMES)).size, Object.keys(NAMES).length);
 });
+
+test('our emojis are uploaded once and replace every ordinary one', async () => {
+  const ui = await import('../src/discord/ui.ts'), { loadEmojis, skin } = await import('../src/discord/emoji.ts'), { readFileSync, readdirSync } = await import('node:fs'), { MessagePayload } = await import('discord.js');
+  const plain = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF\u21A9\u231A-\u23FF\u20E3]/u, left = (x: unknown) => plain.exec(JSON.stringify(x))?.[0];
+  assert.equal(skin('✅ a'), '✅ a', 'ordinary ones until the upload is done');
+  const store = new Map<string, any>([['1', { id: '1534544982789180000', name: 'digi_yes' }], ['2', { id: '2', name: 'other' }]]), made: string[] = []; let k = 1534544982789190000n;
+  const client: any = { application: { emojis: { fetch: async () => store, create: async ({ attachment, name }: any) => {
+    const png = readFileSync(attachment); assert.ok(png.length < 256 * 1024); assert.equal(png.readUInt32BE(16), 128); assert.match(name, /^digi_\w+$/); made.push(name); const e = { id: String(++k), name }; store.set(e.id, e); return e; } } } };
+  await loadEmojis(client); const files = readdirSync(new URL('../assets/emojis', import.meta.url)).length; assert.equal(made.length, files - 1); assert.ok(!made.includes('digi_yes'));
+  await loadEmojis(client); assert.equal(made.length, files - 1, 'a second start uploads nothing');
+  assert.equal(skin('✅ 🛡️ ✖️ 1️⃣').split('<:digi_').length, 5); assert.doesNotMatch(skin('✅ 🛡️ ✖️ 1️⃣'), /[\uFE0F\u20E3]/);
+  for (const f of ['ui', 'pubg', 'bot']) for (const [e] of readFileSync(new URL(`../src/discord/${f}.ts`, import.meta.url), 'utf8').replace(/NAMES: Record[\s\S]*?const keyOf/, '').replace(/^const NAMES|topic.*$/gm, '').matchAll(new RegExp(plain.source + '\\uFE0F?', 'gu'))) if (e.length > 1 || e > '\u2600') assert.ok(!left(skin(e)), `${f} uses ${e}, which has no drawing`);
+  const id = (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id, { player: row, report } = await import('../src/report.ts');
+  const cards: any[] = [ui.lobbyPanel('chess'), ui.lobbyPanel('ludo'), ui.walletPanel(), ui.rules(), ui.howTo(), ui.stakePicker('ludo'), ui.profileCard(row(id)!), ui.safekeyMenu(true), ui.safekeyMenu(false), ui.safekeyDm('K'), ui.keyReply('K'), ui.adminReply('K'), ui.leaderboardCard('chess', Array.from({ length: 10 }, () => ({ user_id: '1534544982789197864', wins: 1, losses: 0 }))), ui.reportCard('x', report(0, 1))];
+  for (const c of cards) {
+    const j = JSON.parse(JSON.stringify({ content: c.content, embeds: c.embeds, components: c.components })); assert.equal(left(j), undefined, JSON.stringify(j).slice(0, 200));
+    for (const b of (j.components ?? []).flatMap((r: any) => r.components).filter((b: any) => b.type === 2)) assert.match(b.emoji.id ?? '', /^\d{17,20}$/, b.label);
+    for (const e of j.embeds ?? []) { assert.ok(e.title.length <= 256); assert.equal(e.author.name, 'Digi Arena'); assert.match(e.author.icon_url, /emojis\/\d+\.png/); assert.ok((e.fields ?? []).length <= 25); for (const f of e.fields ?? []) assert.ok(f.name.length <= 256 && f.value.length <= 1024); }
+  }
+  // What discord.js really sends for a panel: one new picture, and none of the old ones.
+  const sent = await MessagePayload.create({ client: { options: {} } } as any, ui.walletPanel() as any).resolveBody().resolveFiles(), body = sent.body as any;
+  assert.equal(sent.files!.length, 1); assert.equal(body.attachments.length, 1); assert.equal(body.embeds[0].image.url, `attachment://${sent.files![0]!.name}`);
+});
