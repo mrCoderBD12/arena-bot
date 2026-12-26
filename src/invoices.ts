@@ -35,8 +35,8 @@ export function createInvoice(user: string, usd: number, price: number, height: 
   const now = Date.now();
   return db.transaction(() => {
     const mine = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND (created_at > ? OR status IN ('open','checking','review'))`).all(user, now - 24 * HOUR) as Invoice[];
-    const open = mine.find((i) => i.status === 'open' && i.expires_at > now);
-    if (open) throw new UserError(`You already have an open deposit${open.channel ? `: <#${open.channel}>` : ''}. Pay or cancel it first.`);
+    const open = mine.find((i) => (i.status === 'open' && i.expires_at > now) || i.status === 'checking' || i.status === 'review');
+    if (open) throw new UserError(`You can have one deposit at a time. Yours is ${open.channel ? `here: <#${open.channel}>` : 'still open'}. ${open.status === 'open' ? 'Pay or cancel it first.' : 'Wait until it is finished.'}`);
     if (mine.length >= 10) throw new UserError('Too many deposits today. Contact staff.');
     const base = usdToLtc(usd, price);
     for (let tries = 0; tries < 200; tries++) {

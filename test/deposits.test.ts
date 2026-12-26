@@ -167,7 +167,7 @@ test('a deposit still confirming follows a recovered account', async () => {
 });
 
 test('limits, and a price is only trusted when sources agree', () => {
-  const u = player(); invoice(u); assert.throws(() => invoice(u), /already have an open/);
+  const u = player(); invoice(u); assert.throws(() => invoice(u), /one deposit at a time/);
   assert.throws(() => invoice(player(), 500_000), /minimum/);
   assert.throws(() => W.requestWithdrawal(u, US, 5_000_000, PRICE), /deposit address/);
   assert.equal(agree([80, 81], 2), 80); assert.equal(agree([80, 90], 2), null); assert.equal(agree([80], 2), null);
@@ -234,11 +234,17 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   assert.match(desk.edits.at(-1).content, /Approved by/);
   assert.match(out.sent.at(-1), /was sent/); assert.equal(L.balance(u), 5_000_000);
 
+  // One ticket of each kind: a second is refused, and a new one replaces the finished channel.
+  await press(u, 'modal', 'withdraw', { amount: '5', address: wallet(7) }); assert.ok(!rooms.has(out.id));
+  const w2 = db.prepare(`SELECT * FROM withdrawals WHERE user_id = ? AND status = 'requested'`).get(u) as any; assert.equal(L.balance(u), 0);
+  assert.match((await press(u, 'modal', 'withdraw', { amount: '5', address: wallet(7) })).replies[0], new RegExp(`one withdrawal at a time.*<#${w2.channel}>`));
+  W.closeWithdrawal(w2.id, 'boss', false); assert.equal(L.balance(u), 5_000_000);
   // Found by itself: the player only pays.
   await press(u, 'modal', 'deposit', { amount: '3' });
   const auto = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any; assert.equal(auto.start_height, tip);
   const t = pay([[US, auto.ltc]]); await I.scanAddress(); await new Promise((r) => setTimeout(r, 40));
   assert.match(rooms.get(auto.channel).sent.at(-1), /Payment found/);
+  assert.match((await press(u, 'modal', 'deposit', { amount: '3' })).replies[0], /one deposit at a time.*Wait until/);
   chain.get(t).status = { confirmed: true, block_height: tip + 1, block_time: 1 }; tip += 6; await I.processInvoices(); await new Promise((r) => setTimeout(r, 40));
   assert.match(rooms.get(auto.channel).sent.at(-1), /\$3\.00\*\* was added/); L.adjust(u, -3_000_000, 'test');
 

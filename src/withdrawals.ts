@@ -20,6 +20,8 @@ export function requestWithdrawal(user: string, address: string, amount: number,
   if ((config.ltcAddress && script === addressScript(config.ltcAddress, config.network)) || db.prepare('SELECT 1 FROM users WHERE address = ?').get(address))
     throw new UserError('That is a deposit address of this arena. Use your own wallet.');
   const id = db.transaction(() => {
+    const open = db.prepare(`SELECT channel FROM withdrawals WHERE user_id = ? AND status = 'requested'`).get(user) as { channel: string | null } | undefined;
+    if (open) throw new UserError(`You can have one withdrawal at a time. Yours is ${open.channel ? `here: <#${open.channel}>` : 'waiting for staff'}.`);
     const id = Number(db.prepare(`INSERT INTO withdrawals(user_id, address, amount, ltc, status, at) VALUES (?, ?, ?, ?, 'requested', ?)`).run(user, address, amount, usdToLtc(amount, price), Date.now()).lastInsertRowid);
     transfer(user, 'escrow', amount, 'withdraw_hold', String(id));
     return id;

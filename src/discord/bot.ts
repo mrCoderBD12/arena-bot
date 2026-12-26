@@ -81,6 +81,13 @@ export async function startBot() {
       permissionOverwrites: [{ id: guild.id, deny: [P.ViewChannel] }, { id: user, allow: talk }, { id: role, allow: talk }, { id: guild.members.me!.id, allow: [...talk, P.EmbedLinks, P.ManageChannels] }],
     });
   }
+  /** A new ticket replaces the finished one, so each player sees one deposit and one withdrawal channel at most. */
+  async function closeFinished(table: 'invoices' | 'withdrawals', user: string) {
+    for (const r of db.prepare(`SELECT id, channel FROM ${table} WHERE user_id = ? AND channel IS NOT NULL AND status NOT IN ('open','checking','review','requested')`).all(user) as { id: number; channel: string }[]) {
+      try { await (await client.channels.fetch(r.channel))?.delete(); } catch { /* already gone */ }
+      db.prepare(`UPDATE ${table} SET channel = NULL WHERE id = ?`).run(r.id);
+    }
+  }
   const dollars = (i: ModalSubmitInteraction) => { try { return parseUsd(i.fields.getTextInputValue('amount')); } catch (e) { throw new UserError((e as Error).message); } };
 
   /** Creates whatever is missing, so it is safe to run again. */
@@ -300,6 +307,7 @@ export async function startBot() {
       const amount = dollars(i);
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       const id = requestWithdrawal(i.user.id, i.fields.getTextInputValue('address'), amount, await getPrice());
+      await closeFinished('withdrawals', i.user.id);
       // The money is already reserved and staff know, so a missing channel must not look like a failure.
       const room = await openRoom(i.guild!, 'payouts', `📤・withdraw-${id}`, i.user.id).catch((e) => { console.error('Withdrawal channel:', e.message); return null; });
       if (!room) return i.editReply(`Withdrawal #${id} for ${formatUsd(amount)} was sent to staff. You will get a DM when it is paid.`);
@@ -314,6 +322,7 @@ export async function startBot() {
       const [price, tip] = await Promise.all([getPrice(), getTip().catch(() => null)]);
       const v = createInvoice(i.user.id, amount, price, tip);
       try {
+        await closeFinished('invoices', i.user.id);
         const room = await openRoom(i.guild!, 'deposits', `📥・deposit-${v.id}`, i.user.id);
         const png = await QRCode.toBuffer(`litecoin:${v.address}?amount=${ltcAmount(v.ltc)}`, { width: 320, margin: 2 });
         const msg = await room.send({ content: `<@${i.user.id}>`, ...ui.invoiceCard(v), files: [new AttachmentBuilder(png, { name: 'pay.png' })] });

@@ -38,7 +38,7 @@ In production, put the site behind HTTPS (Caddy or nginx), set `TRUST_PROXY=1`, 
 - Payments to one shared address are public, so anyone could copy a transaction ID. Every invoice therefore has a slightly different amount, and a payment only fits its own invoice. A late payment goes to staff. A wrong amount is not matched by itself: the player pastes the transaction ID and staff decide. Ask for proof from the wallet before crediting it.
 - **Approve and Reject:** staff can decide any unfinished deposit or withdrawal by hand, in the panel or in the staff-only channels `#deposit-requests` and `#withdrawals`, where each one gets a card. Players do not see these buttons. Approving a deposit adds the money at once without a blockchain check, so look in your own wallet first. Approving a withdrawal only records it: send the LTC yourself first. The transaction ID is optional in both.
 - **Withdraw:** the LTC amount is fixed when the player asks, and a private channel opens. Staff send exactly that amount from the wallet, then press **Approve**. The server never holds a private key.
-- Payment channels are removed a day after they finish. The records stay in the database.
+- Each player can have one unfinished deposit and one unfinished withdrawal. Payment channels are removed a day after they finish, or when the player opens the next one. The records stay in the database.
 - Settings: `STAKES_USD`, `MIN_DEPOSIT_USD`, `MIN_WITHDRAW_USD`, `INVOICE_MINUTES`. The older `STAKES`, `MIN_DEPOSIT`, `MIN_WITHDRAW` and `LTC_XPUB` are no longer used.
 - Every movement is double-entry. The daily report and each start check the whole ledger.
 
