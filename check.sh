@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shows what uses the processor and storage. It changes nothing.
-# bash check.sh --clean also removes files that are safe to remove. Never touches the database, .env or programs.
+# bash check.sh --clean also removes files that are safe to remove. Never touches backups, the database, .env or programs.
 set -uo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")"
@@ -9,8 +9,6 @@ pm2_dir=${PM2_HOME:-$HOME/.pm2}
 size() { du -sxh "$@" 2>/dev/null | awk '{print $1}' | head -1; }
 line() { printf '  %-34s %s\n' "$1" "${2:-none}"; }
 free_kb() { df -Pk "$here" | awk 'NR==2 {print $4}'; }
-# Backups that are both older than 14 days and not among the 10 newest of their kind.
-old_backups() { for kind in 'arena-*.db' 'channels-*.json'; do find backups -maxdepth 1 -type f -name "$kind" -printf '%f\n' 2>/dev/null | sort -r | tail -n +11; done | while read -r f; do find "backups/$f" -mtime +14; done; }
 big_logs() { find "$pm2_dir/logs" "$pm2_dir/pm2.log" -maxdepth 1 -type f -name '*.log' -size +10M 2>/dev/null; }
 
 if [ "${1:-}" = "--clean" ]; then
@@ -23,8 +21,6 @@ if [ "${1:-}" = "--clean" ]; then
   fi
   echo "==> Shortening bot logs over 10 MB to their last 5000 lines"
   big_logs | while read -r f; do t=$(mktemp) && tail -n 5000 "$f" > "$t" && cat "$t" > "$f"; rm -f "$t"; echo "  $f"; done
-  echo "==> Removing backups older than 14 days, except the 10 newest"
-  old_backups | while read -r f; do rm -f -- "$f" && echo "  $f"; done
   echo "Freed about $(( ($(free_kb) - before) / 1024 )) MB."
   exit 0
 fi
@@ -55,7 +51,7 @@ else echo "  pm2 is not installed."; fi
 line "Stockfish running" "$(pgrep -xc stockfish || true) (1 is normal during and just after chess)"
 line "Code and packages" "$(size "$here")"
 line "Database" "$(du -ch ./*.db ./*.db-wal 2>/dev/null | tail -1 | cut -f1)"
-line "Backups" "$(size backups) in $(find backups -type f 2>/dev/null | wc -l) files"
+line "Backups" "$(size backups) in $(find backups -type f 2>/dev/null | wc -l) files (never deleted)"
 line "Bot logs" "$(size "$pm2_dir/logs")"
 copies=$(find / -xdev -name package.json -not -path '*/node_modules/*' -not -path '/proc/*' -exec grep -l '"name": "arena-bot"' {} + 2>/dev/null | grep -vxF "$here/package.json")
 [ -n "$copies" ] && { echo "  Other copies of the bot. They can hold an old database, so look before deleting:"; echo "$copies" | sed 's|/package.json$||; s|^|    |'; }
@@ -65,7 +61,6 @@ line "npm downloads" "$(size "$HOME/.npm/_cacache")"
 line "apt downloads" "$(size /var/cache/apt/archives)"
 line "System logs (100 MB stay)" "$(size /var/log/journal)"
 line "Bot logs over 10 MB" "$(big_logs | wc -l) files"
-line "Old backups" "$(old_backups | wc -l) files"
 
 echo; echo "== Largest folders"
 du -xm --max-depth=3 / 2>/dev/null | sort -rn | awk '$1>=50 {printf "  %6d MB  %s\n", $1, $2}' | head -15
