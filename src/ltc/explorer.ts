@@ -41,4 +41,15 @@ export async function getTip(): Promise<number> {
   if (!Number.isInteger(tip) || tip <= 0) throw new Error('explorer returned a bad block height');
   return tip;
 }
+/** Payments to an address, newest first, going back until enough() says the rest is too old. */
+export async function getAddressTxs(address: string, enough: (tx: Tx) => boolean): Promise<Tx[]> {
+  await checkNetwork();
+  const all = JSON.parse((await api(`/address/${address}/txs`)) ?? '[]') as Tx[];
+  let page = all.filter((t) => t.status.confirmed);
+  for (let n = 0; n < 20 && page.length >= 25 && !enough(page.at(-1)!); n++) {
+    page = JSON.parse((await api(`/address/${address}/txs/chain/${page.at(-1)!.txid}`)) ?? '[]') as Tx[];
+    all.push(...page);
+  }
+  return all;
+}
 export const txUrl = (txid: string) => `https://litecoinspace.org/${config.network === 'testnet' ? 'testnet/' : ''}tx/${txid}`;

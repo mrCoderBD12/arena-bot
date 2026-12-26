@@ -21,6 +21,12 @@ globalThis.fetch = (async (url: string) => {
   const reply = (body: unknown) => new Response(typeof body === 'string' ? body : JSON.stringify(body));
   if (path === '/block-height/0') return reply('4966625a4b2851d9fdee139e56211a0d88575f59ed816ff5e6a63deb4e3e29a0');
   if (path === '/blocks/tip/height') return reply(String(tip));
+  if (path.startsWith('/address/')) {
+    const [, , address, , , after] = path.split('/'), script = addressScript(address!, 'testnet');
+    const txs = [...chain.values()].reverse().filter((t) => t.vout.some((o: any) => o.scriptpubkey === script));
+    const mined = txs.filter((t) => t.status.confirmed), from = after ? mined.findIndex((t) => t.txid === after) + 1 : 0;
+    return reply([...(after ? [] : txs.filter((t) => !t.status.confirmed)), ...mined.slice(from, from + 25)]);
+  }
   const tx = chain.get(path.slice(4));
   return tx ? reply(tx) : new Response('Transaction not found', { status: 404 });
 }) as typeof fetch;
@@ -29,6 +35,8 @@ const pay = (outs: [string, number][], conf = 0, at = Date.now()) => {
   chain.set(txid, { txid, vin: [{}], vout: outs.map(([a, value]) => ({ scriptpubkey: addressScript(a, 'testnet'), value })), status: conf ? { confirmed: true, block_height: tip - conf + 1, block_time: Math.floor(at / 1000) } : { confirmed: false } });
   return txid;
 };
+/** Paid now, with ten new blocks on top. */
+const mine = (outs: [string, number][]) => { tip += 10; return pay(outs, 10); };
 const US = config.ltcAddress;
 const player = () => { const id = `u${++n}`; L.ensureUser(id, id); db.prepare('UPDATE users SET accepted_at = 1').run(); return id; };
 const invoice = (u = player(), usd = 10_000_000) => I.createInvoice(u, usd, PRICE);
@@ -125,6 +133,31 @@ test('a payment that disappears is not credited', async () => {
   await I.processInvoices(Date.now() + 9e6); assert.equal(I.getInvoice(v.id)!.status, 'rejected'); assert.equal(L.balance(v.user_id), 0);
 });
 
+test('payments are found without a transaction ID, once, and only if newer than the invoice', async () => {
+  db.prepare(`UPDATE invoices SET status = 'rejected' WHERE status IN ('open','expired','cancelled')`).run();
+  const make = (u = player()) => I.createInvoice(u, 10_000_000, PRICE, tip);
+  const v = make(), old = make(), other = make();
+  const before = pay([[US, old.ltc]], 1); // mined in the block that was newest when the invoice was made
+  pay([[US, other.ltc + 1]], 0); // wrong amount
+  const good = pay([[wallet(9), v.ltc], [US, v.ltc]]);
+  for (let i = 0; i < 60; i++) { pay([[US, 1000 + i]], 1); chain.get([...chain.keys()].at(-1)!).status.block_height = tip + 1; } // more than two pages of newer payments
+  await I.scanAddress();
+  assert.equal(I.getInvoice(v.id)!.status, 'checking'); assert.equal(I.getInvoice(v.id)!.vout, 1);
+  assert.equal(I.getInvoice(old.id)!.status, 'open', 'older payment ignored'); assert.equal(I.getInvoice(other.id)!.status, 'open');
+  await assert.rejects(I.submitPayment(old.id, old.user_id, before), /older than your invoice/);
+  chain.get(good).status = { confirmed: true, block_height: tip + 1, block_time: 1 }; tip += 6;
+  await I.scanAddress(); await I.processInvoices(); await I.scanAddress(); await I.processInvoices();
+  assert.equal(L.balance(v.user_id), 10_000_000);
+  const deep = make(); pay([[US, deep.ltc]], 1); chain.get([...chain.keys()].at(-1)!).status.block_height = tip + 1;
+  for (let i = 0; i < 60; i++) { pay([[US, 5000 + i]], 1); chain.get([...chain.keys()].at(-1)!).status.block_height = tip + 1; }
+  tip += 8; await I.scanAddress(); assert.equal(I.getInvoice(deep.id)!.status, 'paid', 'found on a later page');
+
+  const gone = make(); I.cancelInvoice(gone.id, gone.user_id); pay([[US, gone.ltc]]); await I.scanAddress();
+  const g = I.getInvoice(gone.id)!; assert.equal(g.status, 'review'); assert.equal(g.reason, 'cancelled'); assert.equal(L.balance(gone.user_id), 0);
+  down = true; const e = make(); await assert.rejects(I.scanAddress()); down = false; assert.equal(I.getInvoice(e.id)!.status, 'open');
+  assert.deepEqual(L.audit(), []);
+});
+
 test('a deposit still confirming follows a recovered account', async () => {
   const v = invoice(), fresh = player(), txid = pay([[US, v.ltc]]);
   await I.submitPayment(v.id, v.user_id, txid);
@@ -157,7 +190,8 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   client.channels = { fetch: async (id: string) => rooms.get(id) ?? null };
   client.users = { send: async () => {} };
   const guild = { id: 'g', members: { me: { id: 'bot' } }, channels: { create: async (o: any) => make(o), cache: { filter: (f: any) => ({ size: [...rooms.values()].filter(f).length }) } } };
-  setSetting('staffRole', 'staff'); const desk = make({ name: 'withdrawals' }); setSetting('ch:withdrawals', desk.id);
+  client.guilds = { fetch: async () => guild }; client.user = { id: 'bot' };
+  setSetting('staffRole', 'staff'); const cards = () => rooms.get((db.prepare(`SELECT value v FROM settings WHERE key = 'ch:deposit-cards'`).get() as any)?.v); const desk = make({ name: 'withdrawals' }); setSetting('ch:withdrawals', desk.id);
   const press = async (user: string, kind: 'button' | 'modal', customId: string, fields: Record<string, string> = {}, channelId = '', staff = false) => {
     const out: any = { replies: [] as string[] }, say = async (m: any) => { out.replies.push(typeof m === 'string' ? m : m.content); out.done = true; };
     const i: any = Object.assign(new EventEmitter(), { customId, guildId: 'g', guild, channelId, channel: rooms.get(channelId), user: { id: user, displayName: user, username: user },
@@ -175,7 +209,8 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   assert.match(opened.replies[0], new RegExp(`<#${v.channel}>`));
   assert.equal(rooms.get(room.parentId).name, '📥 Deposits');
   assert.ok(!/approve|reject/.test(JSON.stringify(room.sent[0].components)), 'the player does not see staff buttons');
-  assert.match(JSON.stringify(desk.sent.at(-1).components), new RegExp(`inv:approve:${v.id}.*inv:reject:${v.id}`));
+  assert.equal(cards().name, '📥・deposit-requests'); assert.ok(cards().permissionOverwrites[0].deny.includes(P.ViewChannel)); assert.equal(desk.sent.length, 0, 'not in withdrawals');
+  assert.match(JSON.stringify(cards().sent.at(-1).components), new RegExp(`inv:approve:${v.id}.*inv:reject:${v.id}`));
   const rule = (id: string) => room.permissionOverwrites.find((o: any) => o.id === id);
   assert.ok(rule('g').deny.includes(P.ViewChannel) && rule(u).allow.includes(P.ViewChannel) && rule('staff').allow.includes(P.ViewChannel)); assert.equal(room.permissionOverwrites.length, 4);
   assert.ok(JSON.stringify(room.sent[0].embeds[0].toJSON()).includes(US));
@@ -183,7 +218,7 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   assert.match((await press('stranger', 'button', `inv:submit:${v.id}`)).replies[0], /Only the player/);
   assert.equal((await press(u, 'button', `inv:submit:${v.id}`)).modal.custom_id, `txid:${v.id}`);
   assert.match((await press(u, 'button', `inv:close:${v.id}`, {}, room.id)).replies[0], /cannot be closed/);
-  const done = await press(u, 'modal', `txid:${v.id}`, { txid: pay([[US, v.ltc]], 10) });
+  const done = await press(u, 'modal', `txid:${v.id}`, { txid: mine([[US, v.ltc]]) });
   assert.match(done.replies[0], /\$10\.00 was added/);
   assert.match(room.sent.at(-1), /added to your account.*\$10\.00/); assert.match(room.edits.at(-1).embeds[0].data.description, /\$10\.00 was added/);
   await press(u, 'button', `inv:close:${v.id}`, {}, room.id); assert.ok(!rooms.has(room.id));
@@ -199,21 +234,29 @@ test('Discord: deposit and withdraw open private channels and follow the payment
   assert.match(desk.edits.at(-1).content, /Approved by/);
   assert.match(out.sent.at(-1), /was sent/); assert.equal(L.balance(u), 5_000_000);
 
+  // Found by itself: the player only pays.
+  await press(u, 'modal', 'deposit', { amount: '3' });
+  const auto = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any; assert.equal(auto.start_height, tip);
+  const t = pay([[US, auto.ltc]]); await I.scanAddress(); await new Promise((r) => setTimeout(r, 40));
+  assert.match(rooms.get(auto.channel).sent.at(-1), /Payment found/);
+  chain.get(t).status = { confirmed: true, block_height: tip + 1, block_time: 1 }; tip += 6; await I.processInvoices(); await new Promise((r) => setTimeout(r, 40));
+  assert.match(rooms.get(auto.channel).sent.at(-1), /\$3\.00\*\* was added/); L.adjust(u, -3_000_000, 'test');
+
   // A wrong amount goes to staff, who can credit it from Discord.
   await press(u, 'modal', 'deposit', { amount: '10' });
   const x = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any;
-  await press(u, 'modal', `txid:${x.id}`, { txid: pay([[US, 2_500_000]], 10) });
-  assert.match(desk.sent.at(-1).embeds[0].data.title, /Needs a decision/);
+  await press(u, 'modal', `txid:${x.id}`, { txid: mine([[US, 2_500_000]]) });
+  assert.match(cards().sent.at(-1).embeds[0].data.title, /Needs a decision/);
   for (const b of ['approve', 'reject']) assert.match((await press(u, 'button', `inv:${b}:${x.id}`)).replies[0], /Only staff/);
   assert.match((await press(u, 'modal', `invok:${x.id}`, { amount: '999', txid: '' })).replies[0], /Only staff/);
-  assert.equal(desk.gone.length, 1, 'the quiet card is replaced by one that notifies');
+  assert.equal(cards().gone.length, 1, 'the quiet card is replaced by one that notifies');
   const m = (await press('boss', 'button', `inv:approve:${x.id}`, {}, '', true)).modal; assert.equal(m.components[0].components[0].value, '2.00');
   await press('boss', 'modal', `invok:${x.id}`, { amount: '2', txid: '' }, '', true); assert.equal(L.balance(u), 7_000_000);
-  assert.match(desk.edits.at(-1).embeds[0].data.title, /Approved/);
+  assert.match(cards().edits.at(-1).embeds[0].data.title, /Approved/);
   // Staff reject one the player asked for help with.
   await press(u, 'modal', 'deposit', { amount: '10' });
   const y = db.prepare(`SELECT * FROM invoices WHERE user_id = ? AND status = 'open'`).get(u) as any;
-  await press(u, 'button', `inv:help:${y.id}`); assert.match(desk.sent.at(-1).content, /asked for help/);
+  await press(u, 'button', `inv:help:${y.id}`); assert.match(cards().sent.at(-1).content, /asked for help/);
   await press('boss', 'button', `inv:reject:${y.id}`, {}, '', true); assert.match(rooms.get(y.channel).edits.at(-1).embeds[0].data.description, /did not accept/);
   assert.equal(L.balance(u), 7_000_000); assert.deepEqual(L.audit(), []);
 });

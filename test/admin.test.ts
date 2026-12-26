@@ -146,5 +146,5 @@ test('every Discord button has an emoji and no custom ID repeats in a panel', as
   const { player: row } = await import('../src/report.ts');
   const id = (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id;
   for (const c of [ui.howTo(), ui.waitingCard([{ game: 'ludo', stake: 0, n: 2 }]), ui.waitingCard([]), ui.profileCard(row(id)!), ui.leaderboardCard([row(id)!])]) for (const e of c.embeds) e.toJSON();
-  assert.equal(Object.keys(NAMES).length, 12);
+  assert.equal(Object.keys(NAMES).length, 13);
 });

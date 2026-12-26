@@ -9,6 +9,7 @@ import { config } from '../config.ts';
 import { db, getSetting, setSetting } from '../db.ts';
 import { balance, currentOwner, ensureUser, getUser, history, isLocked, UserError } from '../ledger.ts';
 import { approveInvoice, cancelInvoice, createInvoice, getInvoice, rejectInvoice, setInvoiceChannel, submitPayment, type Invoice } from '../invoices.ts';
+import { getTip } from '../ltc/explorer.ts';
 import { getPrice } from '../ltc/price.ts';
 import { enqueue, getMatch, issueKey, leaveQueue, openMatchOf, queueCounts, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
 import { formatLtc, formatUsd, ltcAmount, parseUsd } from '../money.ts';
@@ -43,7 +44,7 @@ export const commands = [
 export const NAMES: Record<string, string> = {
   arena: '🎮 Arena', play: '🎮・play', wallet: '💰・wallet', matches: '🎲・matches', results: '📢・results', leaderboard: '🏆・leaderboard',
   deposits: '📥 Deposits', payouts: '📤 Withdrawals',
-  staff: '🛡️ Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', withdrawals: '📤・withdrawals', reports: '📈・reports',
+  staff: '🛡️ Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', reports: '📈・reports',
 };
 const OLD_NAMES: Record<string, string> = { arena: 'Arena', staff: 'Arena Staff' };
 
@@ -123,6 +124,7 @@ export async function startBot() {
     await category('payouts');
     const staff = await category('staff');
     await text('fraud-alerts', staff, 'Flagged matches and held payouts', staffOnly);
+    await depositDesk();
     await text('withdrawals', staff, 'Withdrawals to pay', staffOnly);
     await text('reports', staff, 'Daily reports', staffOnly);
   }
@@ -219,11 +221,29 @@ export async function startBot() {
     return i.showModal(ui.depositModal());
   }
 
+  /** The staff channel for deposit cards. Made on first use, so an update does not need /setup. */
+  let desk: Promise<TextChannel> | null = null;
+  const depositDesk = () => (desk ??= findDesk().finally(() => { desk = null; }));
+  async function findDesk(): Promise<TextChannel> {
+    const found = await channel('deposit-cards');
+    if (found) return found;
+    const role = getSetting('staffRole'), guild = await client.guilds.fetch(config.guildId);
+    if (!role) throw new Error('run /setup first');
+    const c = await guild.channels.create({
+      name: NAMES['deposit-cards']!, type: ChannelType.GuildText, parent: (await channel('staff'))?.id ?? null, topic: 'Every deposit, with Approve and Reject',
+      permissionOverwrites: [{ id: guild.id, deny: [P.ViewChannel] }, { id: role, allow: [P.ViewChannel, P.SendMessages] }, { id: client.user!.id, allow: [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles] }],
+    });
+    // Cards used to be in the withdrawals channel. Unfinished ones are posted again in the new one.
+    const before = await channel('withdrawals');
+    for (const { m } of db.prepare(`SELECT staff_message m FROM invoices WHERE staff_message IS NOT NULL AND status IN ('open','checking','review','expired')`).all() as { m: string }[]) await before?.messages.delete(m).catch(() => {});
+    db.prepare('UPDATE invoices SET staff_message = NULL').run();
+    setSetting('ch:deposit-cards', c.id);
+    return c;
+  }
   const called = new Map<number, number>();
   /** Keeps one card per deposit in the staff channel. When staff must act, a new one replaces it, because edits do not notify anyone. */
   async function staffCard(v: Invoice, ping = false) {
-    const c = await channel('withdrawals');
-    if (!c) return;
+    const c = await depositDesk();
     const card = ui.reviewCard(v), role = getSetting('staffRole');
     const old = getInvoice(v.id)!.staff_message;
     const act = ping || v.status === 'review';
@@ -291,7 +311,8 @@ export async function startBot() {
     if (i.customId === 'deposit') {
       const amount = dollars(i);
       await i.deferReply({ flags: MessageFlags.Ephemeral });
-      const v = createInvoice(i.user.id, amount, await getPrice());
+      const [price, tip] = await Promise.all([getPrice(), getTip().catch(() => null)]);
+      const v = createInvoice(i.user.id, amount, price, tip);
       try {
         const room = await openRoom(i.guild!, 'deposits', `📥・deposit-${v.id}`, i.user.id);
         const png = await QRCode.toBuffer(`litecoin:${v.address}?amount=${ltcAmount(v.ltc)}`, { width: 320, margin: 2 });
@@ -384,7 +405,9 @@ export async function startBot() {
     if (v.status === 'cancelled') return;
     const owner = currentOwner(v.user_id);
     const text = v.status === 'paid' ? `✅ <@${owner}> **${formatUsd(v.credit!)}** was added to your account. Your balance is **${formatUsd(balance(owner))}**.`
-      : v.status === 'rejected' ? `<@${v.user_id}> This deposit was not accepted.` : v.status === 'expired' ? `<@${v.user_id}> The time to pay is over.` : undefined;
+      : v.status === 'rejected' ? `<@${v.user_id}> This deposit was not accepted.` : v.status === 'expired' ? `<@${v.user_id}> The time to pay is over.`
+      : v.status === 'checking' ? `⏳ <@${v.user_id}> Payment found. **${formatUsd(v.credit!)}** is added after ${config.confirmations} confirmations.`
+      : v.status === 'review' ? `🛡️ <@${v.user_id}> Payment found, but staff have to check it.` : undefined;
     const shown = await updateRoom(v.channel, v.message, ui.invoiceCard(v), text);
     if (v.status === 'paid' && (!shown || owner !== v.user_id)) await dm(owner, `Your deposit of ${formatUsd(v.credit!)} was added. Balance: ${formatUsd(balance(owner))}.`);
   }));
@@ -402,17 +425,19 @@ export async function startBot() {
   }));
   /** Brings payments opened by an earlier version up to date: current buttons for the player, a card for staff. */
   const refreshOpen = safely(async () => {
-    const edit = async (room: string | null, message: string | null, components: object[]) => {
+    if (!getSetting('staffRole')) return; // /setup was not run yet
+    await depositDesk();
+    const edit = async (room: string | null, message: string | null, { embeds, components }: { embeds: object[]; components: object[] }) => {
       const c = room && message ? (await client.channels.fetch(room).catch(() => null)) as TextChannel | null : null;
-      await c?.messages.edit(message!, { components } as object).catch(() => {});
+      await c?.messages.edit(message!, { embeds, components } as object).catch(() => {});
     };
     for (const v of db.prepare(`SELECT * FROM invoices WHERE channel IS NOT NULL AND staff_message IS NULL AND status IN ('open','checking','review')`).all() as Invoice[]) {
-      await edit(v.channel, v.message, ui.invoiceCard(v).components);
+      await edit(v.channel, v.message, ui.invoiceCard(v));
       await staffCard(v);
     }
     for (const { id } of db.prepare(`SELECT id FROM withdrawals WHERE channel IS NOT NULL AND status = 'requested'`).all() as { id: number }[]) {
       const w = getWithdrawal(id)!;
-      await edit(w.channel, w.message, ui.withdrawalStatus(w).components);
+      await edit(w.channel, w.message, ui.withdrawalStatus(w));
     }
   });
   /** Finished payment channels are removed after a day. The record stays in the database. */

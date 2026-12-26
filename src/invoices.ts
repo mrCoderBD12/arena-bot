@@ -4,7 +4,7 @@ import { config } from './config.ts';
 import { db } from './db.ts';
 import { currentOwner, getUser, isLocked, transfer, UserError } from './ledger.ts';
 import { addressScript } from './ltc/address.ts';
-import { getTip, getTx, type Tx } from './ltc/explorer.ts';
+import { getAddressTxs, getTip, getTx, type Tx } from './ltc/explorer.ts';
 import { getPrice } from './ltc/price.ts';
 import { CENT, formatUsd, ltcToUsd, usdToLtc } from './money.ts';
 
@@ -19,13 +19,14 @@ export interface Invoice {
   status: 'open' | 'checking' | 'review' | 'paid' | 'rejected' | 'expired' | 'cancelled';
   txid: string | null; vout: number | null; received: number | null; credit: number | null; reason: string | null;
   channel: string | null; message: string | null; staff_message: string | null; by_staff: string | null;
-  created_at: number; expires_at: number; closed_at: number | null; missing_since: number | null;
+  created_at: number; expires_at: number; closed_at: number | null; missing_since: number | null; start_height: number | null;
 }
 const HOUR = 3_600_000;
 export const getInvoice = (id: number) => db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as Invoice | undefined;
 const changed = (id: number) => { const i = getInvoice(id)!; bus.emit('invoice', i); return i; };
 
-export function createInvoice(user: string, usd: number, price: number): Invoice {
+/** height: the newest block now. Payments in that block or an earlier one never count. */
+export function createInvoice(user: string, usd: number, price: number, height: number | null = null): Invoice {
   const script = config.ltcAddress && addressScript(config.ltcAddress, config.network);
   if (!script) throw new UserError('Deposits are not set up yet.');
   if (getUser(user)?.frozen) throw new UserError('Your account is frozen. Contact staff.');
@@ -41,8 +42,8 @@ export function createInvoice(user: string, usd: number, price: number): Invoice
     for (let tries = 0; tries < 200; tries++) {
       const ltc = base + randomInt(1, 10_000 * (1 + Math.floor(tries / 20))); // about one cent
       if (db.prepare('SELECT 1 FROM invoices WHERE ltc = ?').get(ltc)) continue;
-      const id = db.prepare(`INSERT INTO invoices(user_id, usd, ltc, price, address, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`)
-        .run(user, usd, ltc, price, config.ltcAddress, now, now + config.invoiceMinutes * 60_000).lastInsertRowid;
+      const id = db.prepare(`INSERT INTO invoices(user_id, usd, ltc, price, address, status, created_at, expires_at, start_height) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)`)
+        .run(user, usd, ltc, price, config.ltcAddress, now, now + config.invoiceMinutes * 60_000, height).lastInsertRowid;
       return getInvoice(Number(id))!;
     }
     throw new UserError('Too many deposits of this amount. Try a slightly different amount.');
@@ -66,21 +67,26 @@ export function readTxid(text: string): string {
 const taken = (txid: string, vout: number) => !!db.prepare('SELECT 1 FROM used_outputs WHERE txid = ? AND vout IN (?, -1)').get(txid, vout)
   || !!db.prepare(`SELECT 1 FROM invoices WHERE txid = ? AND vout = ? AND status IN ('checking','paid')`).get(txid, vout);
 
+/** True if the payment was already in the blockchain when the invoice was made. */
+const tooOld = (inv: Pick<Invoice, 'start_height' | 'created_at'>, tx: Tx) => tx.status.confirmed && (inv.start_height && tx.status.block_height
+  ? tx.status.block_height <= inv.start_height
+  : (tx.status.block_time ?? 0) * 1000 < inv.created_at - 2 * HOUR); // block clocks can be off, so leave some room
+
 /** Ties a payment to an invoice, or says why not. */
 function claim(id: number, user: string, tx: Tx, livePrice: number | null): Invoice {
   return db.transaction(() => {
     const inv = getInvoice(id)!;
-    if (inv.user_id !== user || (inv.status !== 'open' && inv.status !== 'expired')) throw new UserError('This deposit was already submitted or closed.');
+    if (inv.user_id !== user || !['open', 'expired', 'cancelled'].includes(inv.status)) throw new UserError('This deposit was already submitted or closed.');
     const script = addressScript(inv.address, config.network);
     const ours = tx.vout.map((o, vout) => ({ ...o, vout })).filter((o) => o.scriptpubkey === script && Number.isSafeInteger(o.value) && o.value > 0);
     if (!ours.length) throw new UserError('This transaction does not pay our address. Check that you copied the right one.');
     const mined = tx.status.confirmed && tx.status.block_time ? tx.status.block_time * 1000 : null;
-    if (mined && mined < inv.created_at - 2 * HOUR) throw new UserError('This payment is older than your invoice, so it cannot be used here.');
+    if (tooOld(inv, tx)) throw new UserError('This payment is older than your invoice, so it cannot be used here.');
     const free = ours.filter((o) => !taken(tx.txid, o.vout));
     if (!free.length) throw new UserError('This transaction was already used for a deposit.');
 
     const exact = free.find((o) => o.value === inv.ltc);
-    const late = (mined ?? Date.now()) > inv.expires_at;
+    const late = inv.status === 'cancelled' || (mined ?? Date.now()) > inv.expires_at;
     // An amount that another invoice asked for belongs to that invoice.
     const out = exact ?? free.filter((o) => !db.prepare('SELECT 1 FROM invoices WHERE ltc = ?').get(o.value)).sort((a, b) => b.value - a.value)[0];
     if (!out) throw new UserError('This payment belongs to another deposit.');
@@ -88,7 +94,7 @@ function claim(id: number, user: string, tx: Tx, livePrice: number | null): Invo
     const credit = exact && !late ? inv.usd : ltcToUsd(out.value, late ? livePrice! : inv.price);
     if (credit < CENT) throw new UserError('This payment is too small to count.');
     db.prepare(`UPDATE invoices SET status = ?, txid = ?, vout = ?, received = ?, credit = ?, reason = ?, closed_at = NULL, missing_since = NULL WHERE id = ?`)
-      .run(exact && !late ? 'checking' : 'review', tx.txid, out.vout, out.value, credit, !exact ? 'amount' : late ? 'late' : null, id);
+      .run(exact && !late ? 'checking' : 'review', tx.txid, out.vout, out.value, credit, !exact ? 'amount' : inv.status === 'cancelled' ? 'cancelled' : late ? 'late' : null, id);
     return getInvoice(id)!;
   })();
 }
@@ -159,6 +165,31 @@ export function rejectInvoice(id: number, staff: string): Invoice {
 export const rivals = (inv: Invoice) => (db.prepare(`SELECT user_id FROM invoices WHERE txid = ? AND vout = ? AND id != ? AND user_id != ?`)
   .all(inv.txid, inv.vout, inv.id, inv.user_id) as { user_id: string }[]).map((r) => r.user_id);
 
+/**
+ * Finds payments without the player doing anything. Only an exact amount counts, because that is
+ * what shows whose it is. Closed invoices are watched for three more days, so late money is not lost.
+ */
+export async function scanAddress() {
+  const watch = db.prepare(`SELECT * FROM invoices WHERE status = 'open' OR (status IN ('expired','cancelled') AND created_at > ?)`).all(Date.now() - 72 * HOUR) as Invoice[];
+  if (!watch.length) return;
+  const tip = await getTip();
+  for (const address of new Set(watch.map((i) => i.address))) {
+    const mine = new Map(watch.filter((i) => i.address === address).map((i) => [i.ltc, i])), script = addressScript(address, config.network);
+    for (const tx of await getAddressTxs(address, (t) => [...mine.values()].every((i) => tooOld(i, t)))) {
+      for (const [vout, out] of tx.vout.entries()) {
+        const inv = out.scriptpubkey === script ? mine.get(out.value) : undefined;
+        if (!inv || tooOld(inv, tx) || taken(tx.txid, vout) || busy.has(inv.id)) continue;
+        try {
+          const late = inv.status !== 'open' || Date.now() > inv.expires_at - 60_000;
+          const claimed = claim(inv.id, inv.user_id, tx, late ? await getPrice() : null);
+          mine.delete(out.value);
+          if (claimed.status === 'review' || !settle(claimed, tx, tip)) changed(inv.id);
+        } catch (e) { console.error(`Deposit #${inv.id}:`, (e as Error).message); }
+      }
+    }
+  }
+}
+
 /** Follows submitted payments until they confirm, and closes invoices nobody paid. */
 export async function processInvoices(now = Date.now()) {
   for (const i of db.prepare(`UPDATE invoices SET status = 'expired', closed_at = ? WHERE status = 'open' AND expires_at < ? RETURNING id`).all(now, now) as { id: number }[]) changed(i.id);
@@ -181,7 +212,8 @@ export async function processInvoices(now = Date.now()) {
 }
 export async function startInvoices() {
   for (;;) {
-    try { await processInvoices(); } catch (e) { console.error('Deposit check:', (e as Error).message); }
-    await new Promise((r) => setTimeout(r, 30_000));
+    for (const step of [scanAddress, processInvoices])
+      try { await step(); } catch (e) { console.error('Deposit check:', (e as Error).message); }
+    await new Promise((r) => setTimeout(r, 20_000));
   }
 }
