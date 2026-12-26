@@ -2,23 +2,34 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <title>Arena admin</title>
 <link rel="icon" href="icon.svg">
-<link rel="stylesheet" href="style.css">
+<link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="admin.css">
 </head>
 <body>
-<header><span class="brand">Arena admin</span><span id="net"></span><button id="logout" hidden>Sign out</button></header>
-<main id="login" hidden><h1>Sign in from Discord</h1><p>Run <code>/admin</code> in your server and open the link it gives you.</p><p id="loginerror" class="error" role="alert"></p></main>
-<main id="panel" hidden>
-  <nav id="tabs" aria-label="Sections"></nav>
-  <div id="tools"><input id="q" type="search" placeholder="Name, ID or address" aria-label="Search matches and players"><select id="days" aria-label="Period"><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>
-  <section id="view"></section>
+<main id="login" hidden>
+  <img src="icon.svg" alt="" width="48" height="48">
+  <h1>Sign in from Discord</h1>
+  <p>Run <code>/admin</code> in your server and open the link it gives you. Each link works once.</p>
+  <p id="loginerror" class="bad" role="alert"></p>
 </main>
+<div id="panel" hidden>
+  <aside>
+    <div class="brand"><img src="icon.svg" alt="" width="28" height="28">Arena<span id="net"></span></div>
+    <nav id="tabs" aria-label="Sections"></nav>
+    <button id="logout">Sign out</button>
+  </aside>
+  <main>
+    <div id="head"><h1 id="title"></h1><div id="tools"></div></div>
+    <section id="view"></section>
+  </main>
+</div>
 <div id="toast" role="alert"></div>
-<dialog id="dialog"><form method="dialog"><p id="dtext"></p><input id="dinput" autocomplete="off" spellcheck="false" hidden><pre id="dpre" hidden></pre><div id="dialogbuttons"><button id="dno" value="">Go back</button><button id="dyes" class="primary" value="y"></button></div></form></dialog>
+<dialog id="drawer" aria-label="Player"><div id="drawerbody"></div></dialog>
+<dialog id="dialog"><form method="dialog"><p id="dtext"></p><div id="dfields"></div><div class="acts"><button id="dyes" value="y"></button><button id="dno" value="" formnovalidate></button></div></form></dialog>
 <script type="module" src="admin.js"></script>
 </body>
 </html>

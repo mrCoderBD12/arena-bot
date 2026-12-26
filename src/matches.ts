@@ -53,6 +53,9 @@ export function enqueue(user: string, game: Game, stake: number): Match | null {
   if (match) bus.emit('match:created', match);
   return match;
 }
+/** Who is waiting for an opponent, without names. */
+export const queueCounts = () => db.prepare('SELECT game, stake, COUNT(*) n FROM queue WHERE at >= ? GROUP BY game, stake ORDER BY game, stake')
+  .all(Date.now() - QUEUE_TTL) as { game: Game; stake: number; n: number }[];
 export const leaveQueue = (user: string) => db.prepare('DELETE FROM queue WHERE user_id = ?').run(user).changes > 0;
 
 function create(game: Game, stake: number, a: string, b: string): Match {

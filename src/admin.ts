@@ -3,9 +3,10 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { config } from './config.ts';
 import { db, setSetting, getSetting, sha256 } from './db.ts';
-import { balance, getUser, history, UserError } from './ledger.ts';
+import { adjust, getUser, history, UserError } from './ledger.ts';
 import { flagsOf, newKey, normalise, pretty, type Match } from './matches.ts';
-import { report } from './report.ts';
+import { formatLtc, parseLtc } from './money.ts';
+import { daily, player, report, type Player } from './report.ts';
 
 /* ---------- access ---------- */
 
@@ -31,22 +32,39 @@ export const log = (user: string, action: string) => void db.prepare('INSERT INT
 
 /* ---------- what the panel shows ---------- */
 
-export function dashboard(days: number, search: string) {
-  const like = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
+export const PAGE = 50;
+const SORTS: Record<string, string> = {
+  balance: 'balance DESC', user: 'user COLLATE NOCASE', joined: 'joined_at DESC', seen: 'last_seen DESC', wins: 'wins DESC', deposited: 'deposited DESC', flagged: 'flagged DESC',
+};
+const likeOf = (search: string) => `%${search.replace(/[\\%_]/g, '\\$&')}%`;
+
+function players(search: string, sort: string, page: number) {
+  const where = `(user LIKE @q ESCAPE '\\' OR username LIKE @q ESCAPE '\\' OR user_id = @s OR deposit_address = @s)`;
+  const args = { q: likeOf(search), s: search };
+  return {
+    rows: db.prepare(`SELECT * FROM players WHERE ${where} ORDER BY ${SORTS[sort] ?? SORTS.balance}, user_id LIMIT ${PAGE} OFFSET @o`).all({ ...args, o: page * PAGE }) as Player[],
+    total: (db.prepare(`SELECT COUNT(*) n FROM (SELECT u.name user, u.username, u.id user_id, u.address deposit_address FROM users u) WHERE ${where}`).get(args) as { n: number }).n,
+    page, size: PAGE,
+  };
+}
+
+export function dashboard(days: number, search: string, sort = 'balance', page = 0) {
+  const like = likeOf(search);
   const names = `(SELECT name FROM users WHERE id = m.p0) n0, (SELECT name FROM users WHERE id = m.p1) n1`;
   const held = db.prepare(`SELECT m.*, ${names} FROM matches m WHERE status = 'held' ORDER BY ended_at`).all() as Match[];
   const { top: _top, ...totals } = report(Date.now() - days * 86_400_000, Date.now() + 1);
   return {
-    network: config.network, totals,
+    network: config.network, totals, daily: daily(14),
+    counts: db.prepare(`SELECT (SELECT COUNT(*) FROM users) players, (SELECT COUNT(*) FROM users WHERE last_seen > @t) seen,
+      (SELECT COUNT(*) FROM matches WHERE status IN ('waiting','active')) live, (SELECT COUNT(*) FROM queue WHERE at > @q) queued`)
+      .get({ t: Date.now() - days * 86_400_000, q: Date.now() - 600_000 }),
     held: held.map((m) => ({ ...publicMatch(m), flags: flagsOf(m.id) })),
     withdrawals: db.prepare(`SELECT w.*, u.name FROM withdrawals w JOIN users u ON u.id = w.user_id ORDER BY w.status = 'requested' DESC, w.id DESC LIMIT 100`).all(),
     recoveries: db.prepare(`SELECT r.*, o.name old_name, n.name new_name FROM recoveries r JOIN users o ON o.id = r.old_id JOIN users n ON n.id = r.new_id
       ORDER BY r.status IN ('pending','disputed') DESC, r.id DESC LIMIT 50`).all(),
     matches: (db.prepare(`SELECT * FROM (SELECT m.*, ${names} FROM matches m) WHERE id LIKE @q ESCAPE '\\' OR n0 LIKE @q ESCAPE '\\' OR n1 LIKE @q ESCAPE '\\' OR p0 = @s OR p1 = @s
       ORDER BY created_at DESC LIMIT 100`).all({ q: like, s: search }) as Match[]).map(publicMatch),
-    players: db.prepare(`SELECT u.id, u.name, u.frozen, u.address, u.moved_to, a.balance, EXISTS (SELECT 1 FROM safekeys s WHERE s.user_id = u.id) safekey,
-      (SELECT COUNT(*) FROM matches WHERE p0 = u.id OR p1 = u.id) matches
-      FROM users u JOIN accounts a ON a.id = u.id WHERE u.id = @s OR u.name LIKE @q ESCAPE '\\' OR u.address = @s ORDER BY a.balance DESC LIMIT 100`).all({ q: like, s: search }),
+    players: players(search, sort, page),
     log: db.prepare('SELECT l.*, u.name FROM admin_log l LEFT JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 50').all(),
     clearBlockers: clearBlockers(),
   };
@@ -57,9 +75,47 @@ const publicMatch = (m: Match) => {
   return rest;
 };
 export function playerDetail(id: string) {
-  const u = getUser(id);
-  if (!u) throw new UserError('Player not found.');
-  return { id, name: u.name, balance: balance(id), history: history(id, 50) };
+  const p = player(id);
+  if (!p) throw new UserError('Player not found.');
+  return {
+    ...p, history: history(id, 50),
+    matches: (db.prepare(`SELECT m.*, a.name n0, b.name n1 FROM matches m JOIN users a ON a.id = m.p0 JOIN users b ON b.id = m.p1
+      WHERE m.p0 = @id OR m.p1 = @id ORDER BY m.created_at DESC LIMIT 20`).all({ id }) as Match[]).map(publicMatch),
+    // Other accounts seen on the same browser or IP address: the first thing to check for cheating.
+    linked: db.prepare(`SELECT u.id, u.name, MAX(b.device = a.device) device FROM logins a JOIN logins b ON b.user_id != a.user_id AND (b.device = a.device OR b.ip_hash = a.ip_hash)
+      JOIN users u ON u.id = b.user_id WHERE a.user_id = ? GROUP BY u.id LIMIT 20`).all(id),
+  };
+}
+
+export function setNote(id: string, note: string) {
+  db.prepare('UPDATE users SET note = ? WHERE id = ?').run(note.trim().slice(0, 500), id);
+}
+
+/** Text like "0.05" or "-0.05". Returns what was done, for the log. */
+export function adjustBalance(id: string, text: string, reason: string): string {
+  const minus = text.trim().startsWith('-');
+  let amount: number;
+  try { amount = parseLtc(text.trim().replace(/^[+-]/, '')); } catch (e) { throw new UserError((e as Error).message); }
+  if (!reason.trim()) throw new UserError('Give a reason. It is saved in the admin log.');
+  if (getUser(id)?.moved_to) throw new UserError('This account was moved. Change the new account instead.');
+  adjust(id, minus ? -amount : amount, randomBytes(8).toString('hex'));
+  return `${minus ? 'removed' : 'added'} ${formatLtc(amount)}: ${reason.trim().slice(0, 200)}`;
+}
+
+/** Every player, for Excel or Google Sheets. */
+export function playersCsv(): string {
+  const ltc = (n: number) => (n / 1e8).toFixed(8);
+  const date = (n: number | null) => (n ? new Date(n).toISOString().slice(0, 19).replace('T', ' ') : '');
+  const text = (s: string | null) => {
+    const v = s ?? '';
+    return `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replaceAll('"', '""')}"`; // a name must not run as a formula
+  };
+  const id = (s: string | null) => (s ? `"=""${s}"""` : ''); // spreadsheets round 19-digit numbers
+  const head = 'user,username,user_id,safekey,balance_ltc,deposited_ltc,withdrawn_ltc,staked_ltc,won_ltc,wins,losses,draws,flagged,status,deposit_address,joined_utc,last_seen_utc,note';
+  const rows = (db.prepare('SELECT * FROM players ORDER BY balance DESC').all() as Player[]).map((p) => [
+    text(p.user), text(p.username), id(p.user_id), text(p.safekey), ...[p.balance, p.deposited, p.withdrawn, p.staked, p.won].map(ltc),
+    p.wins, p.losses, p.draws, p.flagged, p.status, text(p.deposit_address), date(p.joined_at), date(p.last_seen), text(p.note)].join(','));
+  return `\ufeff${[head, ...rows].join('\r\n')}\r\n`;
 }
 
 /* ---------- backup and clear ---------- */
@@ -93,14 +149,14 @@ export function clearDatabase(admin: string): string {
     const next = (db.prepare('SELECT COALESCE(MAX(addr_index), -1) + 1 AS n FROM users').get() as { n: number }).n;
     setSetting('nextAddress', String(Math.max(next, Number(getSetting('nextAddress') ?? 0))));
     // Bans outlive a clear. Accounts closed by a recovery are not bans.
-    const frozen = db.prepare('SELECT id, name FROM users WHERE frozen = 1 AND moved_to IS NULL').all() as { id: string; name: string }[];
+    const frozen = db.prepare('SELECT id, name, username, note, created_at FROM users WHERE frozen = 1 AND moved_to IS NULL').all() as { id: string; name: string }[];
     for (const t of ['flags', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
       db.prepare(`DELETE FROM ${t}`).run();
     db.prepare('UPDATE users SET moved_to = NULL').run();
     db.prepare('DELETE FROM users').run();
     db.prepare(`INSERT INTO accounts(id) VALUES ('external'), ('escrow'), ('house')`).run();
     for (const u of frozen) {
-      db.prepare('INSERT INTO users(id, name, frozen) VALUES (?, ?, 1)').run(u.id, u.name);
+      db.prepare('INSERT INTO users(id, name, username, note, created_at, frozen) VALUES (@id, @name, @username, @note, @created_at, 1)').run(u);
       db.prepare('INSERT INTO accounts(id) VALUES (?)').run(u.id);
     }
     log(admin, `cleared the database, backup ${file}`);

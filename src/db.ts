@@ -120,9 +120,49 @@ CREATE TABLE IF NOT EXISTS admin_keys (key_hash TEXT PRIMARY KEY, user_id TEXT N
 CREATE TABLE IF NOT EXISTS admin_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, action TEXT NOT NULL, at INTEGER NOT NULL);
 `);
-// Added after the first version: the account a recovered user moved to.
-if (!(db.pragma('table_info(users)') as { name: string }[]).some((c) => c.name === 'moved_to'))
-  db.exec('ALTER TABLE users ADD COLUMN moved_to TEXT REFERENCES users(id)');
+/** Upgrades databases made by an earlier version. */
+function addColumn(table: string, name: string, type: string): boolean {
+  if ((db.pragma(`table_info(${table})`) as { name: string }[]).some((c) => c.name === name)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  return true;
+}
+addColumn('users', 'moved_to', 'TEXT REFERENCES users(id)'); // the account a recovered user moved to
+addColumn('users', 'username', 'TEXT'); // Discord @name; "name" is the display name
+addColumn('users', 'note', `TEXT NOT NULL DEFAULT ''`); // private staff note
+addColumn('users', 'last_seen', 'INTEGER');
+if (addColumn('users', 'created_at', 'INTEGER')) db.exec('UPDATE users SET created_at = accepted_at');
+addColumn('safekeys', 'hint', 'TEXT'); // last 4 characters, so staff can tell keys apart
+
+/**
+ * One readable row per player. The admin panel, the CSV export and /profile use it,
+ * and you can open it directly: SELECT * FROM players;
+ */
+db.exec(`
+CREATE INDEX IF NOT EXISTS matches_p0 ON matches(p0);
+CREATE INDEX IF NOT EXISTS matches_p1 ON matches(p1);
+CREATE INDEX IF NOT EXISTS withdrawals_user ON withdrawals(user_id);
+CREATE INDEX IF NOT EXISTS logins_device ON logins(device);
+CREATE INDEX IF NOT EXISTS logins_ip ON logins(ip_hash);
+DROP VIEW IF EXISTS players;
+CREATE VIEW players AS
+SELECT u.name AS user, u.username, u.id AS user_id,
+  CASE WHEN s.user_id IS NULL THEN NULL ELSE '****' || COALESCE(s.hint, '') END AS safekey, s.at AS safekey_at,
+  a.balance,
+  (SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE dst = u.id AND kind = 'deposit') AS deposited,
+  (SELECT COALESCE(SUM(amount), 0) FROM withdrawals WHERE user_id = u.id AND status = 'paid') AS withdrawn,
+  (SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE src = u.id AND kind = 'stake') AS staked,
+  (SELECT COALESCE(SUM(amount), 0) FROM transfers WHERE dst = u.id AND kind = 'payout') AS won,
+  (SELECT COUNT(*) FROM matches WHERE status = 'settled' AND ((p0 = u.id AND winner = 0) OR (p1 = u.id AND winner = 1))) AS wins,
+  (SELECT COUNT(*) FROM matches WHERE status = 'settled' AND ((p0 = u.id AND winner = 1) OR (p1 = u.id AND winner = 0))) AS losses,
+  (SELECT COUNT(*) FROM matches WHERE status = 'settled' AND winner IS NULL AND (p0 = u.id OR p1 = u.id)) AS draws,
+  (SELECT COUNT(*) FROM matches WHERE risk > 0 AND (p0 = u.id OR p1 = u.id)) AS flagged,
+  u.address AS deposit_address,
+  CASE WHEN u.moved_to IS NOT NULL THEN 'moved' WHEN u.frozen THEN 'frozen'
+    WHEN EXISTS (SELECT 1 FROM recoveries r WHERE r.old_id = u.id AND r.status IN ('pending','disputed')) THEN 'locked'
+    WHEN u.accepted_at IS NULL THEN 'new' ELSE 'active' END AS status,
+  u.moved_to, u.note, u.created_at AS joined_at, u.last_seen
+FROM users u JOIN accounts a ON a.id = u.id LEFT JOIN safekeys s ON s.user_id = u.id;
+`);
 
 export const getSetting = (key: string) =>
   (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value;

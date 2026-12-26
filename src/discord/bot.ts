@@ -9,9 +9,9 @@ import { config } from '../config.ts';
 import { db, getSetting, setSetting } from '../db.ts';
 import { balance, ensureUser, getUser, history, isLocked, UserError } from '../ledger.ts';
 import { depositAddress } from '../ltc/address.ts';
-import { enqueue, getMatch, issueKey, leaveQueue, openMatchOf, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
+import { enqueue, getMatch, issueKey, leaveQueue, openMatchOf, queueCounts, resolveHeld, setFrozen, type Game, type Match } from '../matches.ts';
 import { formatLtc, parseLtc } from '../money.ts';
-import { report } from '../report.ts';
+import { leaderboard, player, report } from '../report.ts';
 import { closeWithdrawal, getWithdrawal, requestWithdrawal } from '../withdrawals.ts';
 import { issueAdminKey } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
@@ -21,13 +21,15 @@ const DAY = 86_400_000;
 
 /** Everything /setup needs: make the channels and the staff role, and post in them. */
 const NEEDED = [P.ManageChannels, P.ManageRoles, P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles,
-  P.ManageMessages, P.ManageThreads, P.CreatePrivateThreads, P.SendMessagesInThreads];
+  P.ManageMessages, P.PinMessages, P.ManageThreads, P.CreatePrivateThreads, P.SendMessagesInThreads];
 export const inviteUrl = (clientId: string) =>
   `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=${new PermissionsBitField(NEEDED).bitfield}&scope=${[OAuth2Scopes.Bot, OAuth2Scopes.ApplicationsCommands].join('+')}`;
 export const commands = [
   new SlashCommandBuilder().setName('setup').setDescription('Create the arena channels').setDefaultMemberPermissions(P.Administrator),
   new SlashCommandBuilder().setName('admin').setDescription('Get a private link to the admin panel').setDefaultMemberPermissions(P.Administrator),
   new SlashCommandBuilder().setName('balance').setDescription('Show your balance'),
+  new SlashCommandBuilder().setName('profile').setDescription('Show your stats and balance'),
+  new SlashCommandBuilder().setName('leaderboard').setDescription('Show the players with the most wins'),
   new SlashCommandBuilder().setName('report').setDescription('Staff: activity and money report')
     .addIntegerOption((o) => o.setName('days').setDescription('How many days back').setMinValue(1).setMaxValue(365)),
   new SlashCommandBuilder().setName('freeze').setDescription('Staff: stop a player from playing and withdrawing')
@@ -35,6 +37,13 @@ export const commands = [
   new SlashCommandBuilder().setName('unfreeze').setDescription('Staff: unfreeze a player')
     .addUserOption((o) => o.setName('player').setDescription('Player').setRequired(true)),
 ].map((c) => c.toJSON());
+
+/** Channel names people see. The key is what the database remembers. */
+export const NAMES: Record<string, string> = {
+  arena: '🎮 Arena', play: '🎮・play', wallet: '💰・wallet', matches: '🎲・matches', results: '📢・results', leaderboard: '🏆・leaderboard',
+  staff: '🛡️ Arena Staff', 'fraud-alerts': '🚨・fraud-alerts', withdrawals: '📤・withdrawals', reports: '📈・reports',
+};
+const OLD_NAMES: Record<string, string> = { arena: 'Arena', staff: 'Arena Staff' };
 
 export async function startBot() {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -62,16 +71,21 @@ export async function startBot() {
     const staffOnly = [{ id: guild.id, deny: [P.ViewChannel] }, { id: role.id, allow: [P.ViewChannel, P.SendMessages] }, botCan];
     const staffThreads = [...readOnly, { id: role.id, allow: [P.ManageThreads] }];
 
-    const category = async (key: string, name: string) => {
+    /** Gives channels from the first version their new name, but leaves names you chose yourself. */
+    const rename = async (c: { name: string; setName(n: string): Promise<unknown> }, key: string) => {
+      if (c.name === (OLD_NAMES[key] ?? key)) await c.setName(NAMES[key]!).catch((e) => console.error(`Could not rename ${key}:`, e.message));
+    };
+    const category = async (key: string) => {
       const old = await channel(key);
-      if (old) return old.id;
-      const c = await guild.channels.create({ name, type: ChannelType.GuildCategory });
+      if (old) { await rename(old, key); return old.id; }
+      const c = await guild.channels.create({ name: NAMES[key]!, type: ChannelType.GuildCategory });
       setSetting(`ch:${key}`, c.id);
       return c.id;
     };
     const text = async (key: string, parent: string, topic: string, permissionOverwrites: typeof staffOnly | typeof readOnly, panel?: object) => {
       const old = await channel(key);
-      const c = old ?? await guild.channels.create({ name: key, type: ChannelType.GuildText, parent, topic, permissionOverwrites });
+      if (old) await rename(old, key);
+      const c = old ?? await guild.channels.create({ name: NAMES[key]!, type: ChannelType.GuildText, parent, topic, permissionOverwrites });
       setSetting(`ch:${key}`, c.id);
       if (!panel) return;
       const posted = old && getSetting(`msg:${key}`) ? await old.messages.fetch(getSetting(`msg:${key}`)!).catch(() => null) : null;
@@ -80,12 +94,13 @@ export async function startBot() {
       setSetting(`msg:${key}`, msg.id);
       await msg.pin().catch(() => {});
     };
-    const arena = await category('arena', 'Arena');
+    const arena = await category('arena');
     await text('play', arena, 'Find an opponent', readOnly, ui.lobbyPanel());
     await text('wallet', arena, 'Deposit and withdraw LTC', readOnly, ui.walletPanel());
     await text('matches', arena, 'Your private match threads appear here', staffThreads);
     await text('results', arena, 'Automatic match reports', readOnly);
-    const staff = await category('staff', 'Arena Staff');
+    await text('leaderboard', arena, 'Players with the most wins', readOnly, ui.leaderboardCard(leaderboard()));
+    const staff = await category('staff');
     await text('fraud-alerts', staff, 'Flagged matches and held payouts', staffOnly);
     await text('withdrawals', staff, 'Withdrawals to pay', staffOnly);
     await text('reports', staff, 'Daily reports', staffOnly);
@@ -102,6 +117,8 @@ export async function startBot() {
       if (!i.memberPermissions?.has(P.Administrator)) throw new UserError('Only administrators can do this.');
       return i.reply(quiet(ui.adminReply(issueAdminKey(i.user.id))));
     }
+    if (i.commandName === 'profile') return i.reply(quiet(ui.profileCard(player(i.user.id)!)));
+    if (i.commandName === 'leaderboard') return i.reply(quiet(ui.leaderboardCard(leaderboard())));
     if (i.commandName === 'balance') return say(i, `Your balance is **${formatLtc(balance(i.user.id))}**.`);
     needStaff(i);
     if (i.commandName === 'report') {
@@ -109,7 +126,7 @@ export async function startBot() {
       return i.reply(quiet(ui.reportCard(`Last ${days} day${days > 1 ? 's' : ''}`, report(Date.now() - days * DAY, Date.now()))));
     }
     const target = i.options.getUser('player', true);
-    ensureUser(target.id, target.displayName);
+    ensureUser(target.id, target.displayName, target.username, false);
     setFrozen(target.id, i.commandName === 'freeze');
     return say(i, `<@${target.id}> is now ${i.commandName === 'freeze' ? 'frozen' : 'active'}.`);
   }
@@ -124,6 +141,9 @@ export async function startBot() {
     if (['play', 'w'].includes(action!) && !getUser(me)!.accepted_at) return i.reply(quiet(ui.rules()));
     switch (action) {
       case 'play': return i.reply(quiet(ui.stakePicker(a as Game)));
+      case 'waiting': return i.reply(quiet(ui.waitingCard(queueCounts())));
+      case 'profile': return i.reply(quiet(ui.profileCard(player(me)!)));
+      case 'howto': return i.reply(quiet(ui.howTo()));
       case 'leave': return say(i, leaveQueue(me) ? 'You left the queue.' : 'You are not in a queue.');
       case 'key': return i.reply(quiet(ui.keyReply(issueKey(a, me))));
       case 'mykey': {
@@ -162,7 +182,7 @@ export async function startBot() {
     if (what === 'dispute') { disputeRecovery(me); return say(i, 'Recovery stopped. Your account stays paused until staff decide.'); }
     if (what === 'withdraw') return i.showModal(ui.withdrawModal());
     if (what === 'history') {
-      const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery' };
+      const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff' };
       return say(i, history(me).map((h) => `<t:${Math.floor(h.at / 1000)}:d> ${names[h.kind] ?? h.kind}: **${h.dst === me ? '+' : '-'}${formatLtc(h.amount)}**`).join('\n') || 'No activity yet.');
     }
     if (!config.ltcXpub) throw new UserError('Deposits are not set up yet.');
@@ -202,7 +222,7 @@ export async function startBot() {
     if (!i.isRepliable()) return;
     try {
       if (i.guildId !== config.guildId) return void (await say(i, 'This bot only works in its own server.'));
-      ensureUser(i.user.id, i.user.displayName);
+      ensureUser(i.user.id, i.user.displayName, i.user.username);
       if (i.isChatInputCommand()) await command(i);
       else if (i.isButton()) await button(i);
       else if (i.isStringSelectMenu()) await select(i);
@@ -226,7 +246,7 @@ export async function startBot() {
   bus.on('match:created', safely(async (m) => {
     const parent = await channel('matches');
     if (!parent) throw new Error('run /setup first');
-    const t = await parent.threads.create({ name: `${ui.GAME[m.game]} ${m.id}`, type: ChannelType.PrivateThread, invitable: false, autoArchiveDuration: 60 });
+    const t = await parent.threads.create({ name: `${ui.ICON[m.game]} ${ui.GAME[m.game]} ${m.id}`, type: ChannelType.PrivateThread, invitable: false, autoArchiveDuration: 60 });
     db.prepare('UPDATE matches SET thread_id = ? WHERE id = ?').run(t.id, m.id);
     await t.send(ui.matchCard(m)); // the mention adds both players
   }));
@@ -274,6 +294,15 @@ export async function startBot() {
     setSetting('lastReport', String(today));
   });
 
+  /** Edits the leaderboard message, only when something changed. */
+  let shown = '';
+  const refreshBoard = safely(async () => {
+    const id = getSetting('msg:leaderboard'), card = ui.leaderboardCard(leaderboard()), now = JSON.stringify(card);
+    if (!id || now === shown) return;
+    await (await (await channel('leaderboard'))?.messages.fetch(id))?.edit(card);
+    shown = now;
+  });
+
   client.once(Events.ClientReady, async (c) => {
     try {
       const guild = await c.guilds.fetch(config.guildId);
@@ -281,6 +310,8 @@ export async function startBot() {
       console.log(`Discord bot online as ${c.user.tag} in ${guild.name}`);
       daily();
       setInterval(daily, 60_000);
+      refreshBoard();
+      setInterval(refreshBoard, 2 * 60_000);
     } catch (e) {
       // The commonest setup mistake, so say exactly what to do rather than only what failed.
       console.error(`\nCould not open the server in GUILD_ID (${config.guildId}): ${(e as Error).message}`);

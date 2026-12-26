@@ -3,10 +3,10 @@ import { rm } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Express, Request, Response } from 'express';
-import { adminLogin, adminLogout, adminOf, backupTo, clearDatabase, dashboard, log, playerDetail } from '../admin.ts';
+import { adjustBalance, adminLogin, adminLogout, adminOf, backupTo, clearDatabase, dashboard, log, playerDetail, playersCsv, setNote } from '../admin.ts';
 import { getUser, UserError } from '../ledger.ts';
 import { cancelMatch, resolveHeld, setFrozen } from '../matches.ts';
-import { decideRecovery, resetSafekey } from '../recovery.ts';
+import { decideRecovery, issueSafekey, resetSafekey } from '../recovery.ts';
 import { closeWithdrawal } from '../withdrawals.ts';
 
 interface Tools { limited(ip: string): boolean; secure: boolean; cookies(h?: string): Record<string, string> }
@@ -37,7 +37,12 @@ export function adminRoutes(app: Express, { limited, secure, cookies }: Tools) {
   });
   app.post('/api/admin/logout', (req, res) => run(res, () => { adminLogout(cookies(req.headers.cookie).asid!); res.clearCookie('asid', opts); }));
 
-  app.get('/api/admin/data', (req, res) => run(res, () => dashboard(Math.min(365, Math.max(1, Number(req.query.days) || 1)), String(req.query.q ?? '').trim().slice(0, 100))));
+  app.get('/api/admin/data', (req, res) => run(res, () => dashboard(Math.min(365, Math.max(1, Number(req.query.days) || 1)), String(req.query.q ?? '').trim().slice(0, 100),
+    String(req.query.sort ?? ''), Math.min(100_000, Math.max(0, Math.floor(Number(req.query.page) || 0))))));
+  app.get('/api/admin/players.csv', (_req, res) => {
+    log(res.locals.admin, 'exported the player list');
+    res.attachment(`arena-players-${new Date().toISOString().slice(0, 10)}.csv`).type('text/csv').send(playersCsv());
+  });
   app.get('/api/admin/player/:id', (req, res) => run(res, () => playerDetail(req.params.id)));
 
   app.get('/api/admin/backup', (_req, res) => {
@@ -49,7 +54,7 @@ export function adminRoutes(app: Express, { limited, secure, cookies }: Tools) {
 
   /** Every change goes through here, so every change is logged. */
   app.post('/api/admin/do', (req, res) => run(res, () => {
-    const { action, id: rawId, value } = (req.body ?? {}) as Record<string, unknown>;
+    const { action, id: rawId, value, reason } = (req.body ?? {}) as Record<string, unknown>;
     const id = String(rawId ?? ''), admin = res.locals.admin as string;
     const player = () => { if (!getUser(id)) throw new UserError('Player not found.'); return id; };
     switch (action) {
@@ -59,6 +64,13 @@ export function adminRoutes(app: Express, { limited, secure, cookies }: Tools) {
       case 'reject': closeWithdrawal(Number(id), admin, null); break;
       case 'freeze': case 'unfreeze': setFrozen(player(), action === 'freeze'); break;
       case 'reset-safekey': if (!resetSafekey(player())) throw new UserError('This player has no safekey.'); break;
+      case 'new-safekey': {
+        const key = issueSafekey(player());
+        log(admin, `new-safekey ${id}`);
+        return { ok: true, safekey: key }; // shown once, never logged or stored
+      }
+      case 'note': setNote(player(), String(value ?? '')); break;
+      case 'adjust': log(admin, `adjust ${id}: ${adjustBalance(player(), String(value ?? ''), String(reason ?? ''))}`); return undefined;
       case 'approve': case 'deny': decideRecovery(Number(id), action === 'approve'); break;
       case 'clear': {
         if (value !== 'CLEAR') throw new UserError('Type CLEAR to confirm.');

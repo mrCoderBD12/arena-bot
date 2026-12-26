@@ -1,141 +1,231 @@
 const $ = (id) => document.getElementById(id);
-const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids.filter((k) => k != null)); return e; };
+const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids.filter((k) => k != null && k !== false)); return e; };
 const ltc = (n) => `${(n / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} LTC`;
-const when = (ms) => (ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
-let d, tab = 'overview', timer;
+const when = (ms) => (ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'unknown');
+const ago = (ms) => {
+  if (!ms) return 'never';
+  const m = Math.floor((Date.now() - ms) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : m < 43200 ? `${Math.floor(m / 1440)} d ago` : new Date(ms).toLocaleDateString([], { dateStyle: 'medium' });
+};
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const GAME = { chess: 'Chess', ludo: 'Ludo' };
+const KIND = { deposit: 'Deposit', stake: 'Stake', payout: 'Prize', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff' };
+let d, tab = 'overview', timer, page = 0;
+const filter = { q: '', sort: 'balance', days: '1' };
+
+/* ---------- server ---------- */
 
 async function api(path, body) {
   const r = await fetch('/api/admin/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
   const j = await r.json();
-  if (r.status === 401) { signedOut(j.error); throw new Error(j.error); }
+  if (r.status === 401) signedOut(j.error);
   if (!r.ok) throw new Error(j.error);
   return j;
 }
-function signedOut(msg = '') { $('panel').hidden = true; $('logout').hidden = true; $('login').hidden = false; $('loginerror').textContent = msg; }
-function toast(t) { clearTimeout(timer); $('toast').textContent = t; timer = setTimeout(() => ($('toast').textContent = ''), 5000); }
+function signedOut(msg = '') { $('dialog').close(); $('drawer').close(); $('panel').hidden = true; $('login').hidden = false; $('loginerror').textContent = msg; }
+function toast(t) {
+  // An open dialog covers the page, so the message has to be inside it.
+  ($('drawer').open ? $('drawer') : document.body).append($('toast'));
+  clearTimeout(timer); $('toast').textContent = t; timer = setTimeout(() => ($('toast').textContent = ''), 5000);
+}
 
-function dialog({ text, yes, danger, input, pre }) {
+/* ---------- pieces ---------- */
+
+const button = (label, fn, cls) => { const b = el('button', cls, label); b.type = 'button'; b.onclick = fn; return b; };
+const two = (a, b) => el('span', 'two', el('span', '', a), el('small', '', b));
+const num = (t) => el('span', 'num', t);
+const tag = (t, cls = '') => el('span', `tag ${cls}`, t);
+const acts = (...b) => el('div', 'acts', ...b);
+const card = (...kids) => el('div', 'card', ...kids);
+const flush = (...kids) => el('div', 'card flush', ...kids);
+const copy = (text, label = text) => { const b = button(label, async () => { try { await navigator.clipboard.writeText(text); toast('Copied.'); } catch { getSelection().selectAllChildren(b); toast('Selected. Copy it from the menu.'); } }, 'copy'); b.setAttribute('aria-label', `Copy ${text}`); return b; };
+const STATUS = { active: 'good', settled: 'good', paid: 'good', frozen: 'bad', rejected: 'bad', held: 'warn', locked: 'warn', requested: 'warn', waiting: 'warn' };
+const status = (s) => tag(s[0].toUpperCase() + s.slice(1), STATUS[s]);
+const list = (rows) => el('dl', 'list', ...rows.map(([k, v]) => el('div', '', el('dt', '', k), el('dd', '', v))));
+const tile = (k, v, note) => el('div', 'tile', el('dt', '', k), el('dd', '', String(v)), note && el('small', '', note));
+
+/** heads: label, or [label, class]. An empty label marks the buttons column. */
+function table(heads, rows, empty, stack = true) {
+  if (!rows.length) return el('p', 'soft empty', empty);
+  const h = heads.map((x) => (Array.isArray(x) ? x : [x, '']));
+  return el('div', 'wrap', el('table', stack ? 'stack' : '', el('thead', '', el('tr', '', ...h.map(([t, c]) => el('th', c, t)))),
+    el('tbody', '', ...rows.map((r) => el('tr', '', ...r.map((c, i) => { const td = el('td', `${h[i][1]} ${h[i][0] ? '' : c ? 'actions' : 'blank'}`.trim(), c); td.dataset.label = h[i][0]; return td; }))))));
+}
+
+/** Resolves to null when cancelled, otherwise to the field values in order. */
+function dialog({ text, yes, danger, fields = [], secret }) {
   return new Promise((done) => {
-    const x = $('dialog');
-    $('dtext').textContent = text; $('dyes').textContent = yes ?? ''; $('dyes').hidden = !yes; $('dyes').className = danger ? 'danger' : 'primary';
-    $('dno').textContent = yes ? 'Go back' : 'Close';
-    $('dinput').hidden = !input; $('dinput').value = ''; $('dinput').placeholder = input ?? ''; $('dinput').setAttribute('aria-label', input ?? '');
-    $('dpre').hidden = !pre; $('dpre').textContent = pre ?? '';
-    // Enter in the text box must confirm, not press the first button.
-    $('dinput').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); x.close('y'); } };
-    x.returnValue = ''; x.onclose = () => done(x.returnValue === 'y' ? (input ? $('dinput').value.trim() : true) : null);
+    const x = $('dialog'), inputs = fields.map(({ label, ...a }) => { const i = Object.assign(el('input'), { autocomplete: 'off', required: true, ...a }); return [i, el('label', '', label, i)]; });
+    $('dtext').textContent = text;
+    $('dfields').replaceChildren(...inputs.map((i) => i[1]), ...(secret ? [el('div', 'secret', secret), acts(copy(secret, 'Copy safekey'))] : []));
+    $('dyes').textContent = yes ?? ''; $('dyes').hidden = !yes; $('dyes').className = danger ? 'danger' : 'primary'; $('dno').textContent = yes ? 'Go back' : 'Close';
+    x.returnValue = ''; x.onclose = () => { $('dfields').replaceChildren(); done(x.returnValue === 'y' ? inputs.map((i) => i[0].value.trim()) : null); };
     x.showModal();
   });
 }
-const button = (label, fn, cls) => { const b = el('button', cls, label); b.onclick = fn; return b; };
-/** A button that confirms, runs one admin action and reloads. */
-const act = (label, action, id, ask) => button(label, async () => {
+/** A button that confirms, runs one admin action and reloads what is on screen. */
+const act = (label, action, id, ask, cls = ask.danger ? 'danger' : '') => button(label, async () => {
   const v = await dialog({ yes: label, ...ask });
-  if (v === null) return;
-  try { const r = await api('do', { action, id, value: v }); toast(r.backup ? `Database cleared. Backup saved on the server: ${r.backup}` : 'Done.'); } catch (e) { toast(e.message); }
-  load();
-}, ask.danger ? 'danger' : '');
-const acts = (...b) => el('div', 'acts', ...b);
-const two = (a, b) => el('span', '', a, el('small', '', b));
-function table(heads, rows, empty) {
-  if (!rows.length) return el('p', 'note', empty);
-  return el('div', 'wrap', el('table', '', el('thead', '', el('tr', '', ...heads.map((h) => el('th', '', h)))), el('tbody', '', ...rows.map((r) => el('tr', '', ...r.map((c) => el('td', '', c)))))));
+  if (!v) return;
+  try {
+    const r = await api('do', { action, id, value: v[0], reason: v[1] });
+    if (r.safekey) await dialog({ text: 'New safekey. It is shown only this once. Send it to the player privately.', secret: r.safekey });
+    else toast(r.backup ? `Database cleared. Backup on the server: ${r.backup}` : 'Done.');
+  } catch (e) { toast(e.message); }
+  await load();
+  if ($('drawer').open) openPlayer($('drawer').dataset.id);
+}, cls);
+
+/* ---------- pages ---------- */
+
+const result = (m) => (m.winner === null ? m.reason ?? 'In progress' : `${m.winner ? m.n1 : m.n0} won: ${m.reason}`);
+const openRecoveries = () => d.recoveries.filter((r) => r.status === 'pending' || r.status === 'disputed');
+const unpaid = () => d.withdrawals.filter((w) => w.status === 'requested');
+const go = (t) => { tab = t; page = 0; filter.q = ''; render(); load(); scrollTo(0, 0); };
+
+function chart() {
+  const top = Math.max(...d.daily.map((x) => x.chess + x.ludo)), max = Math.max(2, Math.ceil(top / 2) * 2);
+  const date = (x) => new Date(x.day).toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const bar = (n, cls) => { if (!n) return null; const i = el('i', cls); i.style.height = `${(n / max) * 100}%`; return i; };
+  return card(
+    el('div', 'row', el('h2', '', 'Matches per day, last 14 days'), el('div', 'legend', el('span', '', el('i', 'i-chess'), 'Chess'), el('span', '', el('i', 'i-ludo'), 'Ludo'))),
+    top ? el('div', 'chart', el('div', 'axis', el('span', '', String(max)), el('span', '', String(max / 2)), el('span', '', '0')),
+      el('div', 'plot', ...d.daily.map((x) => {
+        const label = `${date(x)}\nChess ${x.chess}\nLudo ${x.ludo}`;
+        const c = el('div', 'day', bar(x.ludo, 'i-ludo'), bar(x.chess, 'i-chess'), el('span', '', label));
+        c.tabIndex = 0; c.setAttribute('role', 'img'); c.setAttribute('aria-label', label.replaceAll('\n', ', ')); return c;
+      })), el('div', 'days', ...d.daily.map((x) => el('span', '', date(x))))) : el('p', 'soft', 'No matches yet. Finished matches will show up here.'));
 }
-const result = (m) => (m.winner === null ? m.reason ?? 'in progress' : `${m.winner ? m.n1 : m.n0} won: ${m.reason}`);
-const GAME = { chess: 'Chess', ludo: 'Ludo' };
 
 const views = {
   overview() {
-    const t = d.totals;
-    const stat = (k, v) => el('div', '', el('dt', '', k), el('dd', '', String(v)));
+    const t = d.totals, c = d.counts, review = d.held.length + openRecoveries().length, pay = unpaid();
+    const alert = (text, to, label) => el('div', 'alert', el('strong', '', text), button(label, () => go(to), 'primary'));
     return [
-      el('p', t.problems.length ? 'bad' : 'good', t.problems.length ? `Ledger problem: ${t.problems.join('; ')}` : 'Ledger check passed: every litoshi is accounted for.'),
-      el('dl', 'stats', stat('Chess matches', t.chess), stat('Ludo matches', t.ludo), stat('Cancelled or refunded', t.refunded), stat('Flagged', t.flagged),
-        stat('Deposits', ltc(t.deposits)), stat('Withdrawals paid', ltc(t.withdrawals)), stat('Staked', ltc(t.staked)), stat('Fees earned', ltc(t.fees)),
-        stat('Owed to players now', ltc(t.owed)), stat('House balance now', ltc(t.house))),
-      el('h2', '', 'Admin log'),
-      table(['When', 'Admin', 'Action'], d.log.map((l) => [when(l.at), l.name ?? l.user_id, l.action]), 'Nothing yet.'),
+      t.problems.length ? el('div', 'alert wrong', el('strong', '', `Ledger problem: ${t.problems.join('; ')}`)) : null,
+      review ? alert(`${plural(review, 'case')} waiting for your decision`, 'review', 'Review now') : null,
+      pay.length ? alert(`${plural(pay.length, 'withdrawal')} to pay, ${ltc(pay.reduce((a, w) => a + w.amount, 0))}`, 'withdrawals', 'Open withdrawals') : null,
+      el('dl', 'tiles', tile('Owed to players', ltc(t.owed), 'Keep at least this in your wallet'), tile('House balance', ltc(t.house), `${ltc(t.fees)} earned in this period`),
+        tile('Players', c.players, `${c.seen} seen in this period`), tile('Playing now', plural(c.live, 'match', 'matches'), `${c.queued} waiting for an opponent`)),
+      el('div', 'cols', chart(), card(el('h2', '', 'In this period'), list([
+        ['Chess matches', String(t.chess)], ['Ludo matches', String(t.ludo)], ['Cancelled or refunded', String(t.refunded)], ['Flagged', String(t.flagged)],
+        ['Staked', ltc(t.staked)], ['Deposits', ltc(t.deposits)], ['Withdrawals paid', ltc(t.withdrawals)], ['Added by staff', ltc(t.adjusted)]]))),
+      flush(el('h2', '', 'Admin log'), table(['When', 'Admin', 'Action'], d.log.slice(0, 12).map((l) => [when(l.at), l.name ?? l.user_id, l.action]), 'Nothing yet.')),
+      t.problems.length ? null : el('p', 'good', 'Ledger check passed: every litoshi is accounted for.'),
     ];
   },
-  review() {
-    const open = d.recoveries.filter((r) => r.status === 'pending' || r.status === 'disputed');
-    return [
-      el('h2', '', 'Payouts on hold'),
-      table(['Match', 'Result', 'Why', 'Decide'], d.held.map((m) => [
-        two(`${GAME[m.game]} ${m.id}`, `${ltc(m.stake)} each`), two(`${m.n0} vs ${m.n1}`, result(m)),
-        el('span', '', ...m.flags.map((f) => two(`${f.code} +${f.score}`, f.detail))),
-        acts(act('Pay winner', 'release', m.id, { text: `Pay the winner of ${m.id}?` }), act('Refund both', 'refund', m.id, { text: `Return ${ltc(m.stake)} to both players?` }),
-          act('Refund and freeze', 'freeze-both', m.id, { text: 'Refund both players and freeze both accounts?', danger: true })),
-      ]), 'No payouts are waiting.'),
-      el('h2', '', 'Account recoveries'),
-      table(['Old account', 'New account', 'Status', 'Decide'], open.map((r) => [
-        two(r.old_name, r.old_id), two(r.new_name, r.new_id), two(r.status === 'disputed' ? 'Needs your decision' : 'Waiting', r.status === 'pending' ? `completes ${when(r.ready_at)}` : 'the old account objected or one is frozen'),
-        acts(act('Approve', 'approve', r.id, { text: `Move the whole balance of ${r.old_name} to ${r.new_name} now?` }), act('Deny', 'deny', r.id, { text: 'Deny this recovery? The old account is unlocked and its safekey is cancelled.', danger: true })),
-      ]), 'No recoveries are waiting.'),
-    ];
+  players() {
+    const p = d.players, last = Math.min(p.total, (p.page + 1) * p.size);
+    const turn = (label, by, off) => { const b = button(label, () => { page += by; load(); }); b.disabled = off; return b; };
+    return [flush(
+      table(['User', 'User ID', 'Safekey', ['Balance', 'right'], ['Won / lost / drawn', 'right'], 'Last seen', 'Status', ''], p.rows.map((x) => [
+        two(x.user, x.username ? '@' + x.username : ''), copy(x.user_id), x.safekey ? el('span', 'mono', x.safekey.replaceAll('*', '•')) : el('span', 'soft', 'Not set'),
+        el('strong', 'num', ltc(x.balance)), num(`${x.wins} / ${x.losses} / ${x.draws}`), ago(x.last_seen), status(x.status), button('Open', () => openPlayer(x.user_id)),
+      ]), filter.q ? 'No player matches that search.' : 'No players yet. They appear after they first press a button in Discord.'),
+      p.total > p.size ? el('div', 'pager', turn('Previous', -1, p.page === 0), el('span', '', `${p.page * p.size + 1} to ${last} of ${p.total}`), turn('Next', 1, last >= p.total)) : null)];
   },
-  withdrawals: () => [table(['Player', 'Amount', 'Send to', 'Status', ''], d.withdrawals.map((w) => [
-    two(w.name, w.user_id), ltc(w.amount), w.address, two(w.status, w.txid ?? when(w.at)),
-    w.status === 'requested' ? acts(act('Mark as paid', 'paid', w.id, { text: `Send ${ltc(w.amount)} from your wallet first. Then enter the transaction ID.`, input: 'Transaction ID' }),
+  review: () => [
+    flush(el('h2', '', 'Payouts on hold'), table(['Match', 'Result', 'Why', ''], d.held.map((m) => [
+      two(`${GAME[m.game]} ${m.id}`, `${ltc(m.stake)} each`), two(`${m.n0} vs ${m.n1}`, result(m)), el('span', '', ...m.flags.map((f) => two(f.detail, `${f.code}, risk +${f.score}`))),
+      acts(act('Pay winner', 'release', m.id, { text: `Pay ${m.winner ? m.n1 : m.n0}?` }), act('Refund both', 'refund', m.id, { text: `Return ${ltc(m.stake)} to both players?` }),
+        act('Refund and freeze', 'freeze-both', m.id, { text: 'Refund both players and freeze both accounts?', danger: true })),
+    ]), 'Nothing to review. Suspicious matches are held here before anyone is paid.')),
+    flush(el('h2', '', 'Account recoveries'), table(['Old account', 'New account', 'Status', ''], openRecoveries().map((r) => [
+      two(r.old_name, r.old_id), two(r.new_name, r.new_id), r.status === 'disputed' ? two(tag('Needs a decision', 'warn'), 'The old account objected, or one is frozen') : two(tag('Waiting'), `Completes ${when(r.ready_at)}`),
+      acts(act('Approve', 'approve', r.id, { text: `Move the whole balance of ${r.old_name} to ${r.new_name} now?` }), act('Deny', 'deny', r.id, { text: 'Deny this recovery? The old account is unlocked and its safekey is cancelled.', danger: true })),
+    ]), 'No recoveries are waiting.')),
+  ],
+  withdrawals: () => [flush(table(['Player', ['Amount', 'right'], 'Send to', 'Status', ''], d.withdrawals.map((w) => [
+    two(w.name, when(w.at)), el('strong', 'num', ltc(w.amount)), el('span', 'mono addr', w.address), w.txid ? two(status(w.status), el('span', 'mono', w.txid.slice(0, 16) + '…')) : status(w.status),
+    w.status === 'requested' ? acts(act('Mark as paid', 'paid', w.id, { text: `First send ${ltc(w.amount)} from your wallet to\n${w.address}`, fields: [{ label: 'Transaction ID', placeholder: '64 characters', minLength: 64, maxLength: 64 }] }, 'primary'),
       act('Reject', 'reject', w.id, { text: `Reject and return ${ltc(w.amount)} to ${w.name}?`, danger: true })) : '',
-  ]), 'No withdrawals yet.')],
-  matches: () => [table(['Match', 'Players', 'Stake', 'Status', ''], d.matches.map((m) => [
-    two(`${GAME[m.game]} ${m.id}`, when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), m.stake ? ltc(m.stake) : 'free', two(m.status, m.risk ? `risk ${m.risk}` : ''),
-    m.status === 'waiting' || m.status === 'active' ? act('Cancel', 'cancel', m.id, { text: 'Stop this match and refund both players?', yes: 'Cancel match', danger: true }) : '',
-  ]), 'No matches found.')],
-  players: () => [table(['Player', 'Balance', 'Matches', 'Status', ''], d.players.map((p) => [
-    two(p.name, p.id), ltc(p.balance), String(p.matches), two(p.moved_to ? 'moved' : p.frozen ? 'frozen' : 'active', p.safekey ? 'has a safekey' : 'no safekey'),
-    acts(button('History', async () => {
-      try {
-        const x = await api('player/' + encodeURIComponent(p.id));
-        dialog({ text: `${x.name}: ${ltc(x.balance)}`, pre: x.history.map((h) => `${when(h.at)}  ${h.kind}  ${h.dst === x.id ? '+' : '-'}${ltc(h.amount)}`).join('\n') || 'No activity.' });
-      } catch (e) { toast(e.message); }
-    }),
-    p.moved_to ? null : p.frozen ? act('Unfreeze', 'unfreeze', p.id, { text: `Unfreeze ${p.name}?` }) : act('Freeze', 'freeze', p.id, { text: `Stop ${p.name} from playing and withdrawing?`, danger: true }),
-    p.safekey ? act('Reset safekey', 'reset-safekey', p.id, { text: `Cancel the safekey of ${p.name}? First make sure the real owner is asking.`, danger: true }) : null),
-  ]), 'No players found.')],
+  ]), 'No withdrawals yet.'))],
+  matches: () => [flush(table(['Match', 'Players', ['Stake', 'right'], 'Status', ''], d.matches.map((m) => [
+    two(`${GAME[m.game]} ${m.id}`, when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), num(m.stake ? ltc(m.stake) : 'Free'), m.risk ? two(status(m.status), `Risk ${m.risk}`) : status(m.status),
+    m.status === 'waiting' || m.status === 'active' ? acts(act('Cancel match', 'cancel', m.id, { text: 'Stop this match and refund both players?', danger: true })) : '',
+  ]), filter.q ? 'No match fits that search.' : 'No matches yet.'))],
   database() {
-    const a = el('a', '', 'Download backup'); a.href = '/api/admin/backup';
-    const clear = act('Clear database', 'clear', '', { text: 'This removes all players, balances, matches and history. Type CLEAR to confirm.', input: 'CLEAR', danger: true });
+    const link = (href, label) => { const a = el('a', 'button', label); a.href = href; a.download = ''; return a; };
+    const clear = act('Clear database', 'clear', '', { text: 'This removes all players, balances, matches and history.', danger: true, fields: [{ label: 'Type CLEAR to confirm', pattern: 'CLEAR' }] });
     clear.disabled = d.clearBlockers.length > 0;
     return [
-      el('h2', '', 'Backup'), el('p', 'note', 'A full copy, safe to take while games are running. Keep it private.'), a,
-      el('h2', '', 'Clear database'),
-      el('p', 'note', 'Removes players, balances, safekeys, matches and history. A backup is saved on the server first. Channel settings, frozen players and the admin log are kept.'),
-      d.clearBlockers.length ? el('p', 'bad', `Not possible yet: ${d.clearBlockers.join(', ')}.`) : null, clear,
-    ].filter(Boolean);
+      card(el('h2', '', 'Export players'), el('p', 'soft', 'User, user ID, safekey ending, balance, totals, record, status and notes, for Excel or Google Sheets.'), acts(link('/api/admin/players.csv', 'Download CSV'))),
+      card(el('h2', '', 'Backup'), el('p', 'soft', 'A full copy of the database, safe to take while games are running. Keep it private.'), acts(link('/api/admin/backup', 'Download backup'))),
+      card(el('h2', '', 'Clear database'), el('p', 'soft', 'Removes players, balances, safekeys, matches and history. A backup is saved on the server first. Channels, frozen players and the admin log are kept.'),
+        d.clearBlockers.length ? el('p', 'bad', `Not possible yet: ${d.clearBlockers.join(', ')}.`) : null, acts(clear)),
+    ];
   },
 };
-const TABS = { overview: 'Overview', review: 'Review', withdrawals: 'Withdrawals', matches: 'Matches', players: 'Players', database: 'Database' };
 
+async function openPlayer(id) {
+  let p;
+  try { p = await api('player/' + encodeURIComponent(id)); } catch (e) { return toast(e.message); }
+  const box = $('drawer'), top = box.open && box.dataset.id === id ? box.scrollTop : 0;
+  box.dataset.id = id;
+  const note = Object.assign(el('textarea'), { value: p.note, maxLength: 500, placeholder: 'Only staff see this.' });
+  note.setAttribute('aria-label', 'Staff note');
+  const section = (title, ...kids) => el('section', '', el('h2', '', title), ...kids);
+  const live = !p.moved_to;
+  $('drawerbody').replaceChildren(...[
+    el('div', 'row', el('div', 'two', el('h1', '', p.user), el('span', 'soft', p.username ? '@' + p.username : 'No username yet')), el('div', 'acts', status(p.status), button('Close', () => box.close()))),
+    el('dl', 'tiles', tile('Balance', ltc(p.balance)), tile('Deposited', ltc(p.deposited)), tile('Withdrawn', ltc(p.withdrawn)), tile('Won / lost / drawn', `${p.wins} / ${p.losses} / ${p.draws}`), tile('Staked', ltc(p.staked)), tile('Prizes', ltc(p.won))),
+    live && acts(
+      act('Change balance', 'adjust', id, { text: `Change the balance of ${p.user}${d.network === 'mainnet' ? '\nThis is real money you will owe. Cover it from your wallet.' : ''}`, fields: [{ label: 'LTC to add. Use a minus to remove, such as -0.05', placeholder: '0.05', inputMode: 'text' }, { label: 'Reason, saved in the admin log', maxLength: 200 }] }),
+      act(p.safekey ? 'Issue new safekey' : 'Create safekey', 'new-safekey', id, { text: `Create a new safekey for ${p.user}?${p.safekey ? ' The old one stops working.' : ''}\nFirst make sure the real owner is asking.` }),
+      p.safekey && act('Cancel safekey', 'reset-safekey', id, { text: `Cancel the safekey of ${p.user}? They can create a new one in Discord.`, danger: true }),
+      p.status === 'frozen' ? act('Unfreeze', 'unfreeze', id, { text: `Unfreeze ${p.user}?` }) : act('Freeze', 'freeze', id, { text: `Stop ${p.user} from playing and withdrawing?`, danger: true })),
+    section('Account', list([
+      ['User ID', copy(p.user_id)], ['Safekey', p.safekey ? `${p.safekey.replaceAll('*', '•')}, set ${when(p.safekey_at)}` : 'Not set'], ['Deposit address', p.deposit_address ? copy(p.deposit_address) : 'Not created'],
+      ['Joined', when(p.joined_at)], ['Last seen', ago(p.last_seen)], ['Flagged matches', String(p.flagged)], ...(p.moved_to ? [['Moved to', copy(p.moved_to)]] : [])])),
+    p.linked.length ? section('Linked accounts', el('p', 'soft', 'Logged in from the same browser or IP address. This may be one person, or people sharing a network.'),
+      acts(...p.linked.map((l) => button(`${l.name}, same ${l.device ? 'browser' : 'IP'}`, () => openPlayer(l.id))))) : null,
+    section('Staff note', note, acts(button('Save note', async () => { try { await api('do', { action: 'note', id, value: note.value }); toast('Note saved.'); } catch (e) { toast(e.message); } }))),
+    section('Matches', table(['Match', 'Result', 'Status'], p.matches.map((m) => [two(GAME[m.game], when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), status(m.status)]), 'No matches yet.', false)),
+    section('Balance history', table(['When', 'What', ['Amount', 'right']], p.history.map((h) => [when(h.at), KIND[h.kind] ?? h.kind, el('span', h.dst === id ? 'num good' : 'num', `${h.dst === id ? '+' : '-'}${ltc(h.amount)}`)]), 'No activity yet.', false)),
+  ].filter(Boolean));
+  if (!box.open) box.showModal();
+  box.scrollTop = top;
+}
+$('drawer').onclick = (e) => { if (e.target === $('drawer')) $('drawer').close(); };
+
+/* ---------- frame ---------- */
+
+const TABS = { overview: 'Overview', players: 'Players', matches: 'Matches', review: 'Review', withdrawals: 'Withdrawals', database: 'Database' };
+let typing;
+function tools() {
+  const pick = (key, label, options) => {
+    const s = el('select', '', ...Object.entries(options).map(([v, t]) => Object.assign(el('option', '', t), { value: v })));
+    s.value = filter[key]; s.setAttribute('aria-label', label); s.onchange = () => { filter[key] = s.value; page = 0; load(); }; return s;
+  };
+  const search = () => {
+    const q = Object.assign(el('input'), { type: 'search', id: 'q', value: filter.q, placeholder: tab === 'players' ? 'Name, user ID or address' : 'Player or match ID' });
+    q.setAttribute('aria-label', 'Search'); q.oninput = () => { filter.q = q.value; page = 0; clearTimeout(typing); typing = setTimeout(load, 250); }; return q;
+  };
+  if (tab === 'overview') return [pick('days', 'Period', { 1: 'Last 24 hours', 7: 'Last 7 days', 30: 'Last 30 days' })];
+  if (tab === 'players') return [search(), pick('sort', 'Sort by', { balance: 'Highest balance', user: 'Name', seen: 'Last seen', joined: 'Newest', wins: 'Most wins', deposited: 'Most deposited', flagged: 'Most flagged' })];
+  return tab === 'matches' ? [search()] : [];
+}
+let drawn;
 function render() {
-  const n = { review: d.held.length + d.recoveries.filter((r) => r.status === 'pending' || r.status === 'disputed').length, withdrawals: d.withdrawals.filter((w) => w.status === 'requested').length };
-  $('tabs').replaceChildren(...Object.entries(TABS).map(([k, label]) => {
-    const b = button(label, () => { tab = k; render(); });
-    if (n[k]) b.append(el('b', '', String(n[k])));
-    if (k === tab) b.setAttribute('aria-current', 'page');
-    return b;
-  }));
+  const n = { review: d.held.length + openRecoveries().length, withdrawals: unpaid().length };
+  $('tabs').replaceChildren(...Object.entries(TABS).map(([k, label]) => { const b = button(label, () => go(k)); if (n[k]) b.append(el('b', '', String(n[k]))); if (k === tab) b.setAttribute('aria-current', 'page'); return b; }));
   $('net').textContent = d.network === 'mainnet' ? 'Real LTC' : 'Test mode';
-  $('q').hidden = tab !== 'matches' && tab !== 'players'; $('days').hidden = tab !== 'overview';
-  $('tools').hidden = $('q').hidden && $('days').hidden;
-  $('view').replaceChildren(...views[tab]());
+  $('title').textContent = TABS[tab];
+  if (drawn !== tab) { $('tools').replaceChildren(...tools()); drawn = tab; } // keep the cursor in the search box on refresh
+  $('view').replaceChildren(...views[tab]().filter(Boolean));
 }
 let seq = 0;
 async function load() {
   const mine = ++seq;
   try {
-    const x = await api(`data?days=${$('days').value}&q=${encodeURIComponent($('q').value)}`);
+    const x = await api('data?' + new URLSearchParams({ days: filter.days, q: filter.q, sort: filter.sort, page }));
     if (mine !== seq) return;
-    d = x; $('login').hidden = true; $('panel').hidden = false; $('logout').hidden = false; render();
+    d = x; $('login').hidden = true; $('panel').hidden = false; render();
   } catch (e) { if (!$('panel').hidden) toast(e.message); }
 }
-let typing;
-$('q').oninput = () => { clearTimeout(typing); typing = setTimeout(load, 250); };
-$('days').onchange = load;
 $('logout').onclick = async () => { await api('logout', {}).catch(() => {}); signedOut(); };
-// Refresh quietly, but never under someone who is confirming an action.
-setInterval(() => { if (!$('panel').hidden && !$('dialog').open && !document.hidden) load(); }, 15_000);
+// Refresh quietly, but not under someone who is confirming something or reading a tooltip.
+setInterval(() => { if (!$('panel').hidden && !$('dialog').open && !$('drawer').open && !document.hidden && !document.activeElement?.closest('#view')) load(); }, 15_000);
 
 const key = location.hash.slice(1);
 history.replaceState(null, '', location.pathname);

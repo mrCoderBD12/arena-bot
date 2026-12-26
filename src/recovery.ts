@@ -12,10 +12,11 @@ export const hasSafekey = (user: string) => !!db.prepare('SELECT 1 FROM safekeys
 
 /** Shown once. Only its hash is stored, so nobody can read it from the database. */
 export function createSafekey(user: string): string {
+  if (isLocked(user)) throw new UserError('This account is being recovered.');
   if (hasSafekey(user)) throw new UserError('You already have a safekey.');
   if (getUser(user)?.moved_to) throw new UserError('This account was moved to another Discord account.');
   const raw = newKey(24);
-  db.prepare('INSERT INTO safekeys VALUES (?, ?, ?)').run(user, sha256(raw), Date.now());
+  db.prepare('INSERT INTO safekeys(user_id, key_hash, at, hint) VALUES (?, ?, ?, ?)').run(user, sha256(raw), Date.now(), raw.slice(-4));
   return pretty(raw);
 }
 /** Needs the current key, so a hijacked Discord account cannot lock its owner out. */
@@ -24,6 +25,12 @@ export function replaceSafekey(user: string, current: string): string {
   if (!db.prepare('DELETE FROM safekeys WHERE user_id = ? AND key_hash = ?').run(user, sha256(normalise(current))).changes) throw new UserError('That is not your current safekey.');
   return createSafekey(user);
 }
+/** Staff replace a lost key after checking who is asking. The old one stops working. */
+export const issueSafekey = db.transaction((user: string): string => {
+  if (isLocked(user)) throw new UserError('This account is being recovered. Decide that first.');
+  resetSafekey(user);
+  return createSafekey(user);
+});
 export const resetSafekey = (user: string) => db.prepare('DELETE FROM safekeys WHERE user_id = ?').run(user).changes > 0;
 
 export function startRecovery(newId: string, key: string): Recovery {

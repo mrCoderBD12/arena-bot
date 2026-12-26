@@ -37,6 +37,24 @@ In production, put the site behind HTTPS (Caddy or nginx), set `TRUST_PROXY=1`, 
 - Users who open Deposit but never pay leave unused addresses. Raise your wallet's gap limit so it still finds later deposits.
 - Every movement is double-entry. The daily report and each start check the whole ledger.
 
+## Run it all the time, and update it
+
+```bash
+bash update.sh
+```
+
+This backs up the database, downloads the newest code, installs it, and runs the bot in the background with pm2, also after a reboot. Use the same command for every later update. See the log with `pm2 logs arena`.
+
+After an update, run `/setup` in Discord once to refresh buttons and channel names. It keeps names you changed yourself.
+
+## Player database
+
+The panel's **Players** page lists each user with user ID, safekey, balance, record and status. Open a player for full history, linked accounts (same browser or IP), a staff note and balance changes, or export everything as CSV. The same rows are in the database as a view: `SELECT * FROM players;`
+
+Safekeys are stored as a hash, so the panel shows only the last 4 characters. If a player loses theirs, use **Issue new safekey**: the new key is shown once.
+
+Balance you add by hand is not backed by a deposit. It is handy on testnet. On mainnet you must cover it with your own LTC.
+
 ## Admin panel
 
 A server administrator runs `/admin` in Discord to get a one-time link. The panel shows activity, held payouts, withdrawals, recoveries, matches and players. It can pay, refund, cancel, freeze, reset a safekey, download a backup and clear the database. Every action is written to the admin log. Treat downloaded backups as private.

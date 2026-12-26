@@ -1,5 +1,6 @@
 import { config } from './config.ts';
 import { db } from './db.ts';
+import { formatLtc } from './money.ts';
 import type { Match } from './matches.ts';
 
 export interface Flag { code: string; score: number; detail: string }
@@ -52,6 +53,8 @@ export function withdrawalNotes(userId: string): string[] {
   const deposited = one(`SELECT SUM(amount) s FROM transfers WHERE kind = 'deposit' AND dst = ?`);
   const staked = one(`SELECT SUM(amount) s FROM transfers WHERE kind = 'stake' AND src = ?`);
   if (deposited > 0 && staked < deposited / 2) notes.push('Played less than half of what they deposited');
+  const added = one(`SELECT SUM(amount) s FROM transfers WHERE kind = 'adjust_in' AND dst = ?`);
+  if (added) notes.push(`Staff added ${formatLtc(added)} to this balance by hand`);
   const flagged = (db.prepare(`SELECT COUNT(DISTINCT m.id) s FROM flags f JOIN matches m ON m.id = f.match_id WHERE m.p0 = ? OR m.p1 = ?`).get(userId, userId) as { s: number }).s;
   if (flagged) notes.push(`${flagged} of their matches have fraud flags`);
   if (db.prepare(`SELECT 1 FROM recoveries WHERE new_id = ? AND status = 'done' AND ready_at > ?`).get(userId, Date.now() - 7 * DAY)) notes.push('Took over another account with a safekey in the last 7 days');

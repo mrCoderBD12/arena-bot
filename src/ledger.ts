@@ -2,8 +2,13 @@ import { db } from './db.ts';
 
 export class UserError extends Error {}
 
-export function ensureUser(id: string, name: string) {
-  db.prepare('INSERT INTO users(id, name) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name').run(id, name);
+/** seen: the person did something just now, rather than being mentioned by staff. */
+export function ensureUser(id: string, name: string, username: string | null = null, seen = true) {
+  const now = Date.now();
+  db.prepare(`INSERT INTO users(id, name, username, created_at, last_seen) VALUES (@id, @name, @username, @now, @seen)
+    ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = COALESCE(excluded.username, username),
+      created_at = COALESCE(created_at, excluded.created_at), last_seen = COALESCE(excluded.last_seen, last_seen)`)
+    .run({ id, name, username, now, seen: seen ? now : null });
   db.prepare('INSERT OR IGNORE INTO accounts(id) VALUES (?)').run(id);
 }
 
@@ -40,6 +45,12 @@ export const transfer = db.transaction((src: string, dst: string, amount: number
 export function history(userId: string, limit = 10) {
   return db.prepare('SELECT * FROM transfers WHERE src = ? OR dst = ? ORDER BY id DESC LIMIT ?').all(userId, userId, limit) as
     { src: string; dst: string; amount: number; kind: string; ref: string; at: number }[];
+}
+
+/** Staff add (or, if negative, remove) balance by hand. Kept apart from deposits in every report. */
+export function adjust(userId: string, amount: number, ref: string) {
+  if (amount > 0) transfer('external', userId, amount, 'adjust_in', ref);
+  else transfer(userId, 'external', -amount, 'adjust_out', ref);
 }
 
 /** Recomputes the book from scratch. Any problem here means money was created or lost. */
