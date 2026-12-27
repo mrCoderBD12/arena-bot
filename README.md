@@ -1,6 +1,25 @@
-# Digi Arena bot
+# Arena Bot
 
-A Discord bot and website for 1v1 Chess and Ludo and staff-run PUBG tournaments, with one Litecoin wallet for all of them.
+A Discord bot with its own website for 1v1 **Chess** and **Ludo** matches and staff-run **PUBG** tournaments. TypeScript, Node.js, discord.js, Express, WebSockets and SQLite.
+
+> **Discontinued.** This project is no longer run or developed. The code is public for learning and as a portfolio project. It can handle stakes and real payments, which is gambling in many places. To use it only for free matches, set `STAKES_USD=0` and leave `LTC_ADDRESS` empty. See [Before using real LTC](#before-using-real-ltc).
+
+## Highlights
+
+- **Live games in the browser:** Chess and Ludo over WebSockets. The server checks every move, and Ludo dice can be verified after the match.
+- **Discord as the interface:** matchmaking, private match threads, wallet, profiles, leaderboards and staff tools, all with buttons and forms.
+- **Double-entry ledger:** every balance change is one transfer between two accounts, in whole numbers, and is audited.
+- **Litecoin payments:** invoices, transaction checks on the blockchain and confirmations. The server never holds a private key.
+- **Fair play:** second-account signals, a Stockfish comparison for chess, and staff review instead of automatic bans.
+- **Admin panel:** players, matches, payments, referrals, reports, CSV export and backups.
+- **Tests:** 68 automated tests for the money, the games, Discord and the admin panel.
+
+| Folder | Contents |
+|---|---|
+| `src/` | Ledger, payments, matches, fraud checks, reports |
+| `src/discord/` | Bot, buttons, cards, channel setup |
+| `src/web/`, `public/` | Web server, match pages, admin panel |
+| `test/` | Tests: `npm test` |
 
 ## Requirements
 

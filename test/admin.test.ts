@@ -110,7 +110,7 @@ test('the invite link asks for every permission /setup needs', async () => {
 
 test('player table, notes, hand-made balance changes, safekey issue and CSV', async () => {
   const { player: row, daily, leaderboard } = await import('../src/report.ts');
-  const id = '1534544982789197864';
+  const id = '1534544982789000000';
   L.ensureUser(id, '=HYPERLINK("x")', 'mallory');
   L.ensureUser(id, '=HYPERLINK("x")', null, false);
   assert.equal(row(id)!.username, 'mallory', 'a mention does not erase the username');
@@ -181,7 +181,7 @@ test('our emojis are uploaded once and replace every ordinary one', async () => 
   assert.equal(skin('✅ 🛡️ ✖️ 1️⃣').split('<:digi_').length, 5); assert.doesNotMatch(skin('✅ 🛡️ ✖️ 1️⃣'), /[\uFE0F\u20E3]/);
   for (const f of ['ui', 'pubg', 'bot']) for (const [e] of readFileSync(new URL(`../src/discord/${f}.ts`, import.meta.url), 'utf8').replace(/NAMES: Record[\s\S]*?const keyOf/, '').replace(/^const NAMES|topic.*$/gm, '').matchAll(new RegExp(plain.source + '\\uFE0F?', 'gu'))) if (e.length > 1 || e > '\u2600') assert.ok(!left(skin(e)), `${f} uses ${e}, which has no drawing`);
   const id = (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id, { player: row, report } = await import('../src/report.ts');
-  const cards: any[] = [ui.lobbyPanel('chess'), ui.lobbyPanel('ludo'), ui.walletPanel(), ui.rules(), ui.howTo(), ui.stakePicker('ludo'), ui.profileCard(row(id)!), ui.safekeyMenu(true), ui.safekeyMenu(false), ui.safekeyDm('K'), ui.keyReply('K'), ui.adminReply('K'), ui.leaderboardCard('chess', Array.from({ length: 10 }, () => ({ user_id: '1534544982789197864', wins: 1, losses: 0 }))), ui.reportCard('x', report(0, 1))];
+  const cards: any[] = [ui.lobbyPanel('chess'), ui.lobbyPanel('ludo'), ui.walletPanel(), ui.rules(), ui.howTo(), ui.stakePicker('ludo'), ui.profileCard(row(id)!), ui.safekeyMenu(true), ui.safekeyMenu(false), ui.safekeyDm('K'), ui.keyReply('K'), ui.adminReply('K'), ui.leaderboardCard('chess', Array.from({ length: 10 }, () => ({ user_id: '1534544982789000000', wins: 1, losses: 0 }))), ui.reportCard('x', report(0, 1))];
   for (const c of cards) {
     const j = JSON.parse(JSON.stringify({ content: c.content, embeds: c.embeds, components: c.components })); assert.equal(left(j), undefined, JSON.stringify(j).slice(0, 200));
     for (const b of (j.components ?? []).flatMap((r: any) => r.components).filter((b: any) => b.type === 2)) assert.match(b.emoji.id ?? '', /^\d{17,20}$/, b.label);

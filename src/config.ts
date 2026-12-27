@@ -45,7 +45,7 @@ export const config = {
   referralDeposit: /^0+(\.0+)?$/.test(env('REFERRAL_DEPOSIT_USD', '0')) ? 0 : parseUsd(env('REFERRAL_DEPOSIT_USD', '0')),
   referralMatches: Math.floor(num('REFERRAL_MATCHES', 0, 0, 100)),
   /** Shown with the invite code, so players can share it. */
-  serverInvite: env('SERVER_INVITE', 'https://discord.gg/digiarena'),
+  serverInvite: env('SERVER_INVITE', 'https://discord.gg/your-server'),
 
   /** Stake tiers in dollars. 0 is a free practice match. */
   stakes: env('STAKES_USD', '0,1,2,4,10').split(',').map((s) => (s.trim() === '0' ? 0 : parseUsd(s.trim()))),
