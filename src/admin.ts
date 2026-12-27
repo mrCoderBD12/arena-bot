@@ -7,6 +7,7 @@ import { adjust, balance, getUser, history, isLocked, UserError } from './ledger
 import { busy } from './recovery.ts';
 import { flagsOf, newKey, normalise, pretty, type Match } from './matches.ts';
 import { formatUsd, parseUsd } from './money.ts';
+import { checks, progress, verdict, type Referral } from './referrals.ts';
 import { daily, player, report, type Player } from './report.ts';
 
 /* ---------- access ---------- */
@@ -65,6 +66,13 @@ export function dashboard(days: number, search: string, sort = 'balance', page =
     depositAddress: config.ltcAddress,
     tournaments: db.prepare(`SELECT t.*, (SELECT COUNT(*) FROM entries WHERE tournament_id = t.id AND status = 'in') joined, (SELECT SUM(prize) FROM entries WHERE tournament_id = t.id) paid
       FROM tournaments t ORDER BY t.status IN ('open','closed','review') DESC, t.starts_at DESC LIMIT 50`).all(),
+    referrals: (db.prepare(`SELECT r.*, u.name, f.name by_name FROM referrals r JOIN users u ON u.id = r.user_id JOIN users f ON f.id = r.referrer_id
+      ORDER BY r.status = 'review' DESC, r.id DESC LIMIT 100`).all() as (Referral & { name: string; by_name: string })[]).map((r) => {
+      if (r.status === 'waiting') return { ...r, progress: progress(r) };
+      const found = r.status === 'review' ? checks(r) : [];
+      return { ...r, checks: found.map((c) => ({ ...c, text: named(c.text) })), verdict: verdict(found) };
+    }),
+    referralRules: { deposit: config.referralDeposit, matches: config.referralMatches },
     recoveries: db.prepare(`SELECT r.*, o.name old_name, n.name new_name FROM recoveries r JOIN users o ON o.id = r.old_id JOIN users n ON n.id = r.new_id
       ORDER BY r.status IN ('pending','disputed') DESC, r.id DESC LIMIT 50`).all(),
     matches: (db.prepare(`SELECT * FROM (SELECT m.*, ${names} FROM matches m) WHERE id LIKE @q ESCAPE '\\' OR n0 LIKE @q ESCAPE '\\' OR n1 LIKE @q ESCAPE '\\' OR p0 = @s OR p1 = @s
@@ -74,6 +82,8 @@ export function dashboard(days: number, search: string, sort = 'balance', page =
     clearBlockers: clearBlockers(),
   };
 }
+/** Names instead of Discord mentions, for the web page. */
+const named = (text: string) => text.replace(/<@([^>]+)>/g, (_, id: string) => getUser(id)?.name ?? id);
 /** Leaves out the server seed: a running Ludo match could be predicted from it. */
 const publicMatch = (m: Match) => {
   const { server_seed: _s, state: _t, client_seed0: _a, client_seed1: _b, ...rest } = m;
@@ -84,6 +94,8 @@ export function playerDetail(id: string) {
   if (!p) throw new UserError('Player not found.');
   return {
     ...p, history: history(id, 50),
+    invitedBy: db.prepare('SELECT f.id, f.name, r.status FROM referrals r JOIN users f ON f.id = r.referrer_id WHERE r.user_id = ?').get(id) ?? null,
+    invited: db.prepare('SELECT u.id, u.name, r.status FROM referrals r JOIN users u ON u.id = r.user_id WHERE r.referrer_id = ? ORDER BY r.id DESC LIMIT 100').all(id),
     matches: (db.prepare(`SELECT m.*, a.name n0, b.name n1 FROM matches m JOIN users a ON a.id = m.p0 JOIN users b ON b.id = m.p1
       WHERE m.p0 = @id OR m.p1 = @id ORDER BY m.created_at DESC LIMIT 20`).all({ id }) as Match[]).map(publicMatch),
     // Other accounts seen on the same browser or IP address: the first thing to check for cheating.
@@ -124,9 +136,10 @@ export const removeUser = db.transaction((id: string): string => {
   db.prepare(`INSERT INTO users(id, name, frozen, created_at) VALUES (?, 'Removed player', 1, ?)`).run(gone, Date.now());
   db.prepare('INSERT INTO accounts(id) VALUES (?)').run(gone);
   db.prepare(`UPDATE invoices SET status = 'rejected' WHERE user_id = ? AND status IN ('expired','cancelled')`).run(id); // stop looking for late payments
-  for (const t of ['queue', 'safekeys']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
+  db.prepare(`UPDATE referrals SET status = 'rejected', closed_at = ? WHERE status IN ('waiting','review') AND (user_id = ? OR referrer_id = ?)`).run(Date.now(), id, id);
+  for (const t of ['queue', 'safekeys', 'referral_codes']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
   for (const [t, c] of [['matches', 'p0'], ['matches', 'p1'], ['transfers', 'src'], ['transfers', 'dst'], ['logins', 'user_id'], ['deposits', 'user_id'], ['invoices', 'user_id'],
-    ['withdrawals', 'user_id'], ['entries', 'user_id'], ['recoveries', 'old_id'], ['recoveries', 'new_id'], ['users', 'moved_to']]) db.prepare(`UPDATE ${t} SET ${c} = ? WHERE ${c} = ?`).run(gone, id);
+    ['withdrawals', 'user_id'], ['entries', 'user_id'], ['referrals', 'user_id'], ['referrals', 'referrer_id'], ['recoveries', 'old_id'], ['recoveries', 'new_id'], ['users', 'moved_to']]) db.prepare(`UPDATE ${t} SET ${c} = ? WHERE ${c} = ?`).run(gone, id);
   db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   return `removed ${u.name} (${id})${left ? ` with ${formatUsd(left)}` : ''}`;
@@ -180,7 +193,7 @@ export function clearDatabase(admin: string): string {
   db.transaction(() => {
     // Bans outlive a clear. Accounts closed by a recovery are not bans.
     const frozen = db.prepare('SELECT id, name, username, note, created_at FROM users WHERE frozen = 1 AND moved_to IS NULL AND id NOT LIKE \'removed-%\'').all() as { id: string; name: string }[];
-    for (const t of ['flags', 'chess_checks', 'chess_totals', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'invoices', 'entries', 'tournaments', 'withdrawals', 'recoveries', 'safekeys', 'matches', 'transfers', 'accounts'])
+    for (const t of ['flags', 'chess_checks', 'chess_totals', 'moves', 'match_keys', 'sessions', 'logins', 'queue', 'deposits', 'invoices', 'entries', 'tournaments', 'withdrawals', 'recoveries', 'safekeys', 'referrals', 'referral_codes', 'matches', 'transfers', 'accounts'])
       db.prepare(`DELETE FROM ${t}`).run();
     db.prepare('UPDATE users SET moved_to = NULL').run();
     db.prepare('DELETE FROM users').run();

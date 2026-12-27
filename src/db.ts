@@ -146,6 +146,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS entries_user ON entries(tournament_id, user_id
 CREATE UNIQUE INDEX IF NOT EXISTS entries_slot ON entries(tournament_id, slot) WHERE status = 'in';
 CREATE UNIQUE INDEX IF NOT EXISTS entries_pubg ON entries(tournament_id, pubg_id COLLATE NOCASE) WHERE status = 'in';
 CREATE INDEX IF NOT EXISTS entries_player ON entries(user_id);
+-- Who invited whom. Each player can be invited once. IDs are never reused, so an old staff card cannot decide a new referral.
+CREATE TABLE IF NOT EXISTS referral_codes (code TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS referrals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL UNIQUE REFERENCES users(id), referrer_id TEXT NOT NULL REFERENCES users(id),
+  bonus INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('waiting','review','paid','rejected')),
+  by_staff TEXT, staff_message TEXT, at INTEGER NOT NULL, ready_at INTEGER, closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS referrals_by ON referrals(referrer_id);
+CREATE INDEX IF NOT EXISTS referrals_status ON referrals(status);
 INSERT OR IGNORE INTO accounts(id) VALUES ('external'), ('escrow'), ('house');
 
 CREATE TABLE IF NOT EXISTS safekeys (

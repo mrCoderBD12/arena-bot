@@ -8,6 +8,7 @@ import { rivals, type Invoice } from '../invoices.ts';
 import { txUrl } from '../ltc/explorer.ts';
 import { formatLtc, formatUsd, ltcAmount } from '../money.ts';
 import type { Player, Rank, report } from '../report.ts';
+import { checks, CLAIM_DAYS, steps, verdict, type inviteStats, type Referral } from '../referrals.ts';
 import type { Withdrawal } from '../withdrawals.ts';
 import { picture, skin } from './emoji.ts';
 
@@ -68,7 +69,7 @@ export const serverRules = (link: (key: string) => string) => ({
     { name: '🤝  Community', value: `${link('chat')}\n${link('media')}\n${link('help')}`, inline: true })],
 });
 export const commandsPanel = () => ({ embeds: [embed(VIOLET, '🎮  Bot commands', [
-  '`/balance`  Your balance', '`/profile`  Your stats', '`/leaderboard`  The best players', '`/result`  Send your PUBG result screenshot',
+  '`/balance`  Your balance', '`/profile`  Your stats', '`/leaderboard`  The best players', '`/result`  Send your PUBG result screenshot', '`/invite`  Your invite code and bonus',
 ].join('\n') + '\n\nType them here. Only you can see the answers.')] });
 
 export const walletPanel = () => ({
@@ -80,7 +81,7 @@ export const walletPanel = () => ({
   ...banner('wallet'),
   components: [
     row(btn('w:deposit', '📥', 'Deposit', ButtonStyle.Success), btn('w:withdraw', '📤', 'Withdraw', ButtonStyle.Primary), btn('w:balance', '💰', 'Balance'), btn('w:history', '🧾', 'History')),
-    row(btn('w:safekey', '🛡️', 'Safekey'), btn('w:recover', '♻️', 'Recover a lost account')),
+    row(btn('w:safekey', '🛡️', 'Safekey'), btn('w:recover', '♻️', 'Recover a lost account'), btn('w:invite', '🎁', 'Invite friends', ButtonStyle.Success)),
   ],
 });
 
@@ -181,6 +182,37 @@ export function fraudCard(m: Match) {
   };
 }
 
+/* ---------- referrals ---------- */
+
+export const inviteCard = (code: string, s: ReturnType<typeof inviteStats>, claim: boolean) => ({
+  embeds: [embed(LIME, '🎁  Invite friends', `Get **${formatUsd(config.referralBonus)}** for every real friend you bring.\n\nYour invite code:\n\`\`\`\n${code}\n\`\`\`\n${[
+    `**1.**  Send your friend the server link and your code: ${config.serverInvite}`,
+    `**2.**  They press **Invite friends** in the wallet channel, then **Enter invite code**, within ${CLAIM_DAYS} days of joining.`,
+    `**3.**  They ${steps}. Matches against you do not count.`,
+    '**4.**  Staff check that it is a real person, then the bonus is added to your balance.',
+  ].join('\n')}\n\n⚠️  Second accounts get no bonus and can be frozen.`).addFields(
+    { name: '⏳  Not finished', value: String(s.waiting), inline: true }, { name: '🔎  With staff', value: String(s.review), inline: true },
+    { name: '✅  Approved', value: `${s.paid}, ${formatUsd(s.earned)} earned`, inline: true })],
+  components: [row(btn('w:copyinvite', '📋', 'Text to share', ButtonStyle.Primary), ...(claim ? [btn('w:claim', '🎫', 'Enter invite code')] : []))],
+});
+export const inviteText = (code: string) => `Play Chess, Ludo and PUBG on ${BRAND}: ${config.serverInvite}\nMy invite code: ${code}\nEnter it in the wallet channel: Invite friends, then Enter invite code. 18+ only.`;
+export const claimButton = () => row(btn('w:claim', '🎫', 'I have an invite code'));
+export const claimModal = () => new ModalBuilder().setCustomId('claim').setTitle('Enter invite code').addComponents(input('code', 'Invite code from your friend', 'ABC234', 12));
+
+const MARK = { good: '✅', warn: '⚠️', bad: '🚨' } as const;
+export function referralCard(r: Referral) {
+  const open = r.status === 'review', found = checks(r), v = verdict(found);
+  return {
+    embeds: [embed(r.status === 'paid' ? LIME : r.status === 'rejected' ? VIOLET : v.level === 'bad' ? RED : v.level === 'warn' ? AMBER : LIME, `🎁  Referral #${r.id}`,
+      `<@${r.referrer_id}> invited <@${r.user_id}>\nBonus for the inviter: **${formatUsd(r.bonus)}**`)
+      .addFields({ name: open ? `${MARK[v.level]}  ${v.text}` : '🔎  Checks', value: found.map((c) => `${MARK[c.level]} ${c.text}`).join('\n').slice(0, 1024) },
+        ...(open ? [{ name: '🛡️  Before you approve', value: 'Not sure? Talk to the invited player, or ask them to join a voice channel. These checks can miss a second phone with its own internet.' }] : []))],
+    content: open ? '' : skin(`${r.status === 'paid' ? '✅ Approved' : '⛔ Rejected'}${r.by_staff ? ` by <@${r.by_staff}>` : ''}`),
+    components: open ? [row(btn(`ref:approve:${r.id}`, '✅', `Approve, pay ${formatUsd(r.bonus)}`, ButtonStyle.Success), btn(`ref:reject:${r.id}`, '⛔', 'Reject', ButtonStyle.Danger))] : [],
+    allowedMentions: { parse: [] },
+  };
+}
+
 /** Shown only in the staff channel. The bot also checks who presses them. */
 const decide = (kind: 'inv' | 'wd', id: number) => row(btn(`${kind}:approve:${id}`, '✅', 'Approve', ButtonStyle.Success), btn(`${kind}:reject:${id}`, '⛔', 'Reject', ButtonStyle.Danger));
 
@@ -231,7 +263,7 @@ export function reportCard(title: string, r: ReturnType<typeof report>) {
     .addFields(
       f('♟️  Chess matches', r.chess), f('🎲  Ludo matches', r.ludo), f('↩️  Cancelled or refunded', r.refunded),
       f('📥  Deposits', formatUsd(r.deposits)), f('📤  Withdrawals paid', formatUsd(r.withdrawals)), f('🪙  Total staked', formatUsd(r.staked)),
-      f('💸  Match fees', formatUsd(r.fees)), f('🔫  PUBG tournaments', r.tournaments), f('🎫  PUBG entry fees', formatUsd(r.entries)), f('🏆  PUBG prizes', formatUsd(r.prizes)), ...(r.adjusted ? [f('🛡️  Added by staff', formatUsd(r.adjusted))] : []), f('🚨  Flagged matches', r.flagged), f('⏳  Waiting for review', r.held),
+      f('💸  Match fees', formatUsd(r.fees)), f('🔫  PUBG tournaments', r.tournaments), f('🎫  PUBG entry fees', formatUsd(r.entries)), f('🏆  PUBG prizes', formatUsd(r.prizes)), ...(r.referrals ? [f('🎁  Referral bonuses', formatUsd(r.referrals))] : []), ...(r.adjusted ? [f('🛡️  Added by staff', formatUsd(r.adjusted))] : []), f('🚨  Flagged matches', r.flagged), f('⏳  Waiting for review', r.held),
       f('💰  Owed to players', formatUsd(r.owed)), f('📊  House balance', formatUsd(r.house)),
       { name: '🏆  Top winners', value: r.top.map((t, i) => `${i + 1}. <@${t.id}>: ${t.wins}`).join('\n') || 'None' })] };
 }

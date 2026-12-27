@@ -7,7 +7,7 @@ import type { Match } from './matches.ts';
 export interface Flag { code: string; score: number; detail: string }
 
 const DAY = 86_400_000;
-const accountAge = (id: string) => (/^\d{15,}$/.test(id) ? Date.now() - (Number(BigInt(id) >> 22n) + 1_420_070_400_000) : Infinity);
+export const accountAge = (id: string) => (/^\d{15,}$/.test(id) ? Date.now() - (Number(BigInt(id) >> 22n) + 1_420_070_400_000) : Infinity);
 
 /** Looks for collusion and automated play in a finished match. Signals are hints for staff, not proof. */
 export function inspect(m: Match): Flag[] {
@@ -48,6 +48,8 @@ export function withdrawalNotes(userId: string): string[] {
   if (deposited > 0 && staked < deposited / 2) notes.push('Played less than half of what they deposited');
   const added = one(`SELECT SUM(amount) s FROM transfers WHERE kind = 'adjust_in' AND dst = ?`);
   if (added) notes.push(`Staff added ${formatUsd(added)} to this balance by hand`);
+  const invited = one(`SELECT SUM(amount) s FROM transfers WHERE kind = 'referral' AND dst = ?`);
+  if (invited) notes.push(`Got ${formatUsd(invited)} in referral bonuses`);
   const flagged = (db.prepare(`SELECT COUNT(DISTINCT m.id) s FROM flags f JOIN matches m ON m.id = f.match_id WHERE m.p0 = ? OR m.p1 = ?`).get(userId, userId) as { s: number }).s;
   if (flagged) notes.push(`${flagged} of their matches have fraud flags`);
   if (db.prepare(`SELECT 1 FROM recoveries WHERE new_id = ? AND status = 'done' AND ready_at > ?`).get(userId, Date.now() - 7 * DAY)) notes.push('Took over another account with a safekey in the last 7 days');

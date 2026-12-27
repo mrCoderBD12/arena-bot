@@ -18,6 +18,7 @@ import { leaderboard, player, report } from '../report.ts';
 import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel } from '../withdrawals.ts';
 import { issueAdminKey, log } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
+import { canClaim, claimReferral, decideReferral, getReferral, inviteCode, inviteStats, steps, type Referral } from '../referrals.ts';
 import { pubgTop } from '../tournaments.ts';
 import { applyRules, backupChannels, readBackup, restoreChannels, type Rule } from './channels.ts';
 import { loadEmojis, skin } from './emoji.ts';
@@ -39,6 +40,7 @@ export const commands = [
   new SlashCommandBuilder().setName('admin').setDescription('Get a private link to the admin panel').setDefaultMemberPermissions(P.Administrator),
   new SlashCommandBuilder().setName('balance').setDescription('Show your balance'),
   new SlashCommandBuilder().setName('profile').setDescription('Show your stats and balance'),
+  new SlashCommandBuilder().setName('invite').setDescription('Show your invite code and referral bonus'),
   new SlashCommandBuilder().setName('leaderboard').setDescription('Show the best players')
     .addStringOption((o) => o.setName('game').setDescription('Game').setRequired(true).addChoices({ name: 'Chess', value: 'chess' }, { name: 'Ludo', value: 'ludo' }, { name: 'PUBG', value: 'pubg' })),
   new SlashCommandBuilder().setName('result').setDescription('Send staff the screenshot of your PUBG tournament result')
@@ -70,7 +72,7 @@ export const NAMES: Record<string, string> = {
   ludo: '🎲 Ludo', 'ludo-play': '🎲・play-ludo', 'ludo-matches': '⚔️・ludo-matches', 'ludo-results': '📢・ludo-results', 'ludo-leaderboard': '🏆・ludo-leaderboard',
   pubg: '🔫 PUBG', 'pubg-tournaments': '🔫・tournaments', 'pubg-results': '📢・pubg-results', 'pubg-leaderboard': '🏆・pubg-leaderboard',
   deposits: '📥 Deposits', payouts: '📤 Withdrawals',
-  staff: '🛡️ Digi Arena Staff', 'staff-chat': '💬・staff-chat', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', 'pubg-staff': '🔫・pubg-staff', reports: '📈・reports',
+  staff: '🛡️ Digi Arena Staff', 'staff-chat': '💬・staff-chat', 'fraud-alerts': '🚨・fraud-alerts', 'deposit-cards': '📥・deposit-requests', withdrawals: '📤・withdrawals', referrals: '🎁・referrals', 'pubg-staff': '🔫・pubg-staff', reports: '📈・reports',
 };
 /** Names given by earlier versions. */
 const OLD_NAMES: Record<string, string[]> = {
@@ -189,6 +191,7 @@ export async function startBot() {
     await text('fraud-alerts', staff, 'Flagged matches and held payouts', staffOnly);
     await permit(await depositDesk(), staffOnly, 'deposit-cards');
     await text('withdrawals', staff, 'Withdrawals to pay', staffOnly);
+    await permit(await referralDesk(), staffOnly, 'referrals');
     await text('pubg-staff', staff, 'Run tournaments, check screenshots, pay prizes', staffOnly);
     await text('reports', staff, 'Daily reports', staffOnly);
     await text('rules', lounge, 'Read this first', readOnly, ui.serverRules((k) => `<#${getSetting(`ch:${k}`)}>`));
@@ -248,6 +251,7 @@ export async function startBot() {
       const game = i.options.getString('game', true);
       return i.reply(quiet(game === 'pubg' ? ui.pubgBoard(pubgTop()) : ui.leaderboardCard(game as Game, leaderboard(game as Game))));
     }
+    if (i.commandName === 'invite') return i.reply(quiet(getUser(i.user.id)!.accepted_at ? ui.inviteCard(inviteCode(i.user.id), inviteStats(i.user.id), canClaim(i.user.id)) : ui.rules()));
     if (i.commandName === 'result') return tours.result(i);
     if (i.commandName === 'tournament') return tours.create(i);
     if (i.commandName === 'balance') return i.reply(quiet(ui.note('💰  Your balance', `# ${formatUsd(balance(i.user.id))}`)));
@@ -267,7 +271,7 @@ export async function startBot() {
     const me = i.user.id;
     if (action === 'accept') {
       db.prepare('UPDATE users SET accepted_at = COALESCE(accepted_at, ?) WHERE id = ?').run(Date.now(), me);
-      await i.update({ ...ui.note('✅  Thanks', 'Press the button you wanted again.', ui.LIME), components: [] });
+      await i.update({ ...ui.note('✅  Thanks', 'Press the button you wanted again.', ui.LIME), components: canClaim(me) ? [ui.claimButton()] : [] });
       return giveSafekey(i);
     }
     if ((['play', 'w'].includes(action!) || i.customId.startsWith('t:join:')) && !getUser(me)!.accepted_at) return i.reply(quiet(ui.rules()));
@@ -296,6 +300,15 @@ export async function startBot() {
         const m = resolveHeld(b, a as 'release' | 'refund' | 'freeze' | 'freeze-winner');
         const label = { release: 'Winner paid', refund: 'Both refunded', freeze: 'Both refunded and frozen', 'freeze-winner': 'Both refunded, winner frozen' }[a];
         return i.update({ ...ui.fraudCard(m), content: `${label} by <@${me}>`, components: [], allowedMentions: { parse: [] } });
+      }
+      case 'ref': {
+        needStaff(i);
+        const r = getReferral(Number(b));
+        if (!r) throw new UserError('This referral no longer exists.');
+        await i.deferUpdate();
+        if (r.status !== 'review') { await i.editReply(ui.referralCard(r)).catch(() => {}); throw new UserError('This referral was already decided.'); }
+        decideReferral(r.id, me, a === 'approve');
+        return log(me, `${a === 'approve' ? 'approved' : 'rejected'} referral #${r.id}`);
       }
       case 'inv': return invoiceButton(i, a, Number(b));
       case 'wdr': {
@@ -327,13 +340,16 @@ export async function startBot() {
   async function wallet(i: ButtonInteraction, what: string) {
     const me = i.user.id;
     if (what === 'balance') return i.reply(quiet(ui.note('💰  Your balance', `# ${formatUsd(balance(me))}`)));
+    if (what === 'invite') return i.reply(quiet(ui.inviteCard(inviteCode(me), inviteStats(me), canClaim(me))));
+    if (what === 'copyinvite') return say(i, ui.inviteText(inviteCode(me)));
+    if (what === 'claim') return i.showModal(ui.claimModal());
     if (what === 'safekey') return i.reply(quiet(isLocked(me) || hasSafekey(me) ? ui.safekeyMenu(isLocked(me)) : ui.safekeyReply(createSafekey(me))));
     if (what === 'replacekey') return i.showModal(ui.replaceKeyModal());
     if (what === 'recover') return i.showModal(ui.recoverModal());
     if (what === 'dispute') { disputeRecovery(me); return say(i, 'Recovery stopped. Your account stays paused until staff decide.'); }
     if (what === 'withdraw') return i.showModal(ui.withdrawModal());
     if (what === 'history') {
-      const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize' };
+      const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize', referral: 'Referral bonus' };
       return i.reply(quiet(ui.note('🧾  History', history(me).map((h) => `<t:${Math.floor(h.at / 1000)}:d> ${names[h.kind] ?? h.kind}: **${h.dst === me ? '+' : '-'}${formatUsd(h.amount)}**`).join('\n') || 'No activity yet.')));
     }
     if (!config.ltcAddress) throw new UserError('Deposits are not set up yet.');
@@ -358,6 +374,27 @@ export async function startBot() {
     db.prepare('UPDATE invoices SET staff_message = NULL').run();
     setSetting('ch:deposit-cards', c.id);
     return c;
+  }
+  /** The staff channel for referrals, also made on first use. */
+  let refDesk: Promise<TextChannel> | null = null;
+  const referralDesk = () => (refDesk ??= (async () => {
+    const found = await channel('referrals');
+    if (found) return found;
+    const role = getSetting('staffRole'), guild = await client.guilds.fetch(config.guildId);
+    if (!role) throw new Error('run /setup first');
+    const c = await guild.channels.create({
+      name: NAMES.referrals!, type: ChannelType.GuildText, parent: (await channel('staff'))?.id ?? null, topic: 'Check invited players, then pay the bonus',
+      permissionOverwrites: [{ id: guild.id, deny: [P.ViewChannel] }, { id: role, allow: [P.ViewChannel, P.SendMessages] }, { id: client.user!.id, allow: [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles] }],
+    });
+    setSetting('ch:referrals', c.id);
+    return c;
+  })().finally(() => { refDesk = null; }));
+  async function referralToStaff(r: Referral) {
+    const msg = await (await referralDesk()).send(ui.referralCard(r));
+    db.prepare('UPDATE referrals SET staff_message = ? WHERE id = ?').run(msg.id, r.id);
+    // It may have been decided in the admin panel while the card was being posted.
+    const now = getReferral(r.id);
+    if (now && now.status !== 'review') await (await referralDesk()).messages.edit(msg.id, ui.referralCard(now));
   }
   const called = new Map<number, number>();
   /** Keeps one card per deposit in the staff channel. When staff must act, a new one replaces it, because edits do not notify anyone. */
@@ -452,6 +489,10 @@ export async function startBot() {
       return i.editReply(v.status === 'paid' ? `✅ ${formatUsd(v.credit!)} was added. Your balance is **${formatUsd(balance(i.user.id))}**.`
         : v.status === 'checking' ? `⏳ Your transaction is real and matches. It is added after ${config.confirmations} confirmations.` : '🛡️ Your payment was found, but staff have to check it.');
     }
+    if (i.customId === 'claim') {
+      const r = claimReferral(i.user.id, i.fields.getTextInputValue('code'));
+      return i.reply(quiet({ content: `✅ Saved. <@${r.referrer_id}> invited you. When you ${steps}, staff check it and they get their bonus.`, allowedMentions: { parse: [] } }));
+    }
     if (i.customId === 'replacekey') return i.reply(quiet(ui.safekeyReply(replaceSafekey(i.user.id, i.fields.getTextInputValue('key')))));
     if (i.customId === 'recover') {
       const r = startRecovery(i.user.id, i.fields.getTextInputValue('key'));
@@ -545,6 +586,12 @@ export async function startBot() {
     const shown = await updateRoom(v.channel, v.message, ui.invoiceCard(v), text, v.status === 'open');
     if (v.status === 'paid' && (!shown || owner !== v.user_id)) await dm(owner, `Your deposit of ${formatUsd(v.credit!)} was added. Balance: ${formatUsd(balance(owner))}.`);
   }));
+  bus.on('referral', safely(async (r) => {
+    if (r.status === 'review') return referralToStaff(r);
+    if (r.staff_message) await (await referralDesk()).messages.edit(r.staff_message, ui.referralCard(r)).catch(() => {});
+    const to = currentOwner(r.referrer_id), name = getUser(r.user_id)!.name;
+    await dm(to, r.status === 'paid' ? `🎁 Staff approved your referral of **${name}**. **${formatUsd(r.bonus)}** was added. Balance: ${formatUsd(balance(to))}.` : `Your referral of **${name}** was not approved, so there is no bonus for it. If you think this is wrong, ask in the help channel.`);
+  }));
   bus.on('withdrawal:requested', safely(async ({ id, notes }) => {
     const msg = await (await channel('withdrawals'))?.send(ui.withdrawalCard(getWithdrawal(id)!, notes));
     if (msg) db.prepare('UPDATE withdrawals SET staff_message = ? WHERE id = ?').run(msg.id, id);
@@ -577,6 +624,7 @@ export async function startBot() {
       await edit(v.channel, v.message, ui.invoiceCard(v));
       if (!v.staff_message) await staffCard(v);
     }
+    for (const r of db.prepare(`SELECT * FROM referrals WHERE status = 'review' AND staff_message IS NULL`).all() as Referral[]) await referralToStaff(r);
     for (const { id } of db.prepare(`SELECT id FROM withdrawals WHERE channel IS NOT NULL AND status = 'requested'`).all() as { id: number }[]) {
       const w = getWithdrawal(id)!;
       await edit(w.channel, w.message, ui.withdrawalStatus(w));

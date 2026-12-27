@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Invoice } from './invoices.ts';
 import type { Match } from './matches.ts';
+import type { Referral } from './referrals.ts';
 
 export interface Events {
   'match:created': [Match];
@@ -17,6 +18,8 @@ export interface Events {
   'invoice': [Invoice];
   'withdrawal:requested': [{ id: number; notes: string[] }];
   'withdrawal:closed': [{ id: number }];
+  /** Ready for staff, paid or rejected. */
+  'referral': [Referral];
   'recovery': [{ id: number; oldId: string; newId: string; status: 'pending' | 'disputed' | 'done' | 'denied' }];
 }
 export const bus = new EventEmitter<Events>();

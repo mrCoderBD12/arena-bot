@@ -10,7 +10,7 @@ const NAMES: Record<string, string> = {
   '✅': 'yes', '✖': 'close', '🚫': 'no', '⛔': 'no', '🛡': 'shield', '🏆': 'trophy', '🔑': 'key', '📥': 'deposit', '📤': 'withdraw', '🎲': 'dice', '💰': 'wallet',
   '🔫': 'drop', '♟': 'chess', '⚠': 'warn', '🗑': 'trash', '⏱': 'timer', '🥇': 'first', '🥈': 'second', '🥉': 'third', '🛟': 'help', '🎮': 'play', '🚨': 'alarm',
   '⏳': 'wait', '⌛': 'wait', '🎫': 'ticket', '👀': 'eyes', '📊': 'stats', '📈': 'report', '📖': 'book', '🚪': 'leave', '🧪': 'test', '🤝': 'draw', '🎯': 'kill',
-  '💸': 'pay', '🔎': 'search', '📋': 'list', '🧾': 'receipt', '♻': 'recover', '💔': 'lost', '📅': 'date', '📜': 'terms', '🪙': 'coin', '🆓': 'free', '↩': 'refund',
+  '💸': 'pay', '🔎': 'search', '📋': 'list', '🧾': 'receipt', '♻': 'recover', '💔': 'lost', '📅': 'date', '📜': 'terms', '🪙': 'coin', '🆓': 'free', '🎁': 'free', '↩': 'refund',
   '🧊': 'freeze', '🔄': 'swap', '🖥': 'screen', '1️⃣': 'one', '2️⃣': 'two', '3️⃣': 'three', '🔢': 'copy', '🟢': 'open', '🔒': 'lock', '🕓': 'clock', '✏': 'edit', '📸': 'photo', '🏁': 'finish',
 };
 const FIND = new RegExp(`(${Object.keys(NAMES).join('|')})\\uFE0F?`, 'gu');

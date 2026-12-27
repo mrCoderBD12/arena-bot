@@ -89,3 +89,4 @@ dialog { border: 1px solid var(--line); background: var(--surface); color: var(-
   .two { justify-items: inherit; }
 }
 @media (prefers-reduced-motion: no-preference) { #drawer[open] { animation: slide .18s ease-out; } @keyframes slide { from { transform: translateX(40px); opacity: 0; } } }
+.check { display: block; margin-top: 3px; }

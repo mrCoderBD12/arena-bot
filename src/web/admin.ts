@@ -7,6 +7,7 @@ import { adjustBalance, adminLogin, adminLogout, adminOf, backupTo, clearDatabas
 import { getUser, UserError } from '../ledger.ts';
 import { cancelMatch, resolveHeld, setFrozen } from '../matches.ts';
 import { decideRecovery, issueSafekey, resetSafekey } from '../recovery.ts';
+import { decideReferral } from '../referrals.ts';
 import { approveInvoice, rejectInvoice } from '../invoices.ts';
 import { formatUsd, parseUsd } from '../money.ts';
 import { cancelTournament } from '../tournaments.ts';
@@ -73,6 +74,7 @@ export function adminRoutes(app: Express, { limited, secure, cookies }: Tools) {
         log(admin, `approved deposit #${id}: ${formatUsd(usd)}`);
         return undefined;
       }
+      case 'pay-referral': case 'reject-referral': decideReferral(Number(id), admin, action === 'pay-referral'); break;
       case 'reject-deposit': rejectInvoice(Number(id), admin); break;
       case 'freeze': case 'unfreeze': setFrozen(player(), action === 'freeze'); break;
       case 'reset-safekey': if (!resetSafekey(player())) throw new UserError('This player has no safekey.'); break;

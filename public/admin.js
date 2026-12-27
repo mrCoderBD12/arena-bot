@@ -10,7 +10,7 @@ const ago = (ms) => {
 };
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const GAME = { chess: 'Chess', ludo: 'Ludo' };
-const KIND = { deposit: 'Deposit', stake: 'Stake', payout: 'Prize', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize' };
+const KIND = { deposit: 'Deposit', stake: 'Stake', payout: 'Prize', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize', referral: 'Referral bonus' };
 let d, tab = 'overview', timer, page = 0;
 const filter = { q: '', sort: 'balance', days: '1' };
 
@@ -91,6 +91,7 @@ const money = (p) => {
 const result = (m) => (m.winner === null ? m.reason ?? 'In progress' : `${m.winner ? m.n1 : m.n0} won: ${m.reason}`);
 const openRecoveries = () => d.recoveries.filter((r) => r.status === 'pending' || r.status === 'disputed');
 const badDeposits = () => d.invoices.filter((v) => v.status === 'review');
+const newReferrals = () => d.referrals.filter((r) => r.status === 'review');
 const unpaid = () => d.withdrawals.filter((w) => w.status === 'requested');
 const go = (t) => { tab = t; page = 0; filter.q = ''; render(); load(); scrollTo(0, 0); };
 
@@ -117,12 +118,13 @@ const views = {
       review ? alert(`${plural(review, 'case')} waiting for your decision`, 'review', 'Review now') : null,
       pay.length ? alert(`${plural(pay.length, 'withdrawal')} to pay, ${usd(pay.reduce((a, w) => a + w.amount, 0))}`, 'withdrawals', 'Open withdrawals') : null,
       badDeposits().length ? alert(`${plural(badDeposits().length, 'deposit')} to check`, 'deposits', 'Open deposits') : null,
+      newReferrals().length ? alert(`${plural(newReferrals().length, 'referral')} to check`, 'referrals', 'Open referrals') : null,
       d.depositAddress ? null : el('div', 'alert', el('strong', '', 'Deposits are off. In the terminal, run: npm run address -- YOUR_LITECOIN_ADDRESS')),
       el('dl', 'tiles', tile('Owed to players', usd(t.owed), 'Keep more than this in LTC, because its price moves'), tile('House balance', usd(t.house), `${usd(t.fees)} earned in this period`),
         tile('Players', c.players, `${c.seen} seen in this period`), tile('Playing now', plural(c.live, 'match', 'matches'), `${c.queued} waiting for an opponent`)),
       el('div', 'cols', chart(), card(el('h2', '', 'In this period'), list([
         ['Chess matches', String(t.chess)], ['Ludo matches', String(t.ludo)], ['Cancelled or refunded', String(t.refunded)], ['Flagged', String(t.flagged)],
-        ['Staked', usd(t.staked)], ['Deposits', usd(t.deposits)], ['Withdrawals paid', usd(t.withdrawals)], ['PUBG entry fees', usd(t.entries)], ['PUBG prizes', usd(t.prizes)], ['Added by staff', usd(t.adjusted)]]))),
+        ['Staked', usd(t.staked)], ['Deposits', usd(t.deposits)], ['Withdrawals paid', usd(t.withdrawals)], ['PUBG entry fees', usd(t.entries)], ['PUBG prizes', usd(t.prizes)], ['Referral bonuses', usd(t.referrals)], ['Added by staff', usd(t.adjusted)]]))),
       flush(el('h2', '', 'Admin log'), table(['When', 'Admin', 'Action'], d.log.slice(0, 12).map((l) => [when(l.at), l.name ?? l.user_id, l.action]), 'Nothing yet.')),
       t.problems.length ? null : el('p', 'good', 'Ledger check passed: every cent is accounted for.'),
     ];
@@ -165,6 +167,14 @@ const views = {
     w.status === 'requested' ? acts(act('Approve', 'paid', w.id, { text: `First send ${ltc(w.ltc)} from your wallet to\n${w.address}`, fields: [{ label: 'Transaction ID (optional)', placeholder: '64 characters', maxLength: 64, required: false }] }, 'primary'),
       act('Reject', 'reject', w.id, { text: `Reject and return ${usd(w.amount)} to ${w.name}?`, danger: true })) : '',
   ]), 'No withdrawals yet.'))],
+  referrals: () => [flush(table(['Inviter', 'Invited player', 'Checks', ['Bonus', 'right'], 'Status', ''], d.referrals.map((r) => [
+    button(r.by_name, () => openPlayer(r.referrer_id)), el('span', 'two', button(r.name, () => openPlayer(r.user_id)), el('small', '', when(r.at))),
+    r.status === 'review' ? el('span', '', tag(r.verdict.text, r.verdict.level), ...r.checks.map((c) => el('small', `check ${c.level === 'good' ? 'soft' : c.level}`, c.text)))
+      : r.status === 'waiting' ? el('span', 'soft', `Deposited ${usd(r.progress.deposited)} of ${usd(d.referralRules.deposit)}, played ${r.progress.matches} of ${d.referralRules.matches}`) : '',
+    num(usd(r.bonus)), status(r.status),
+    r.status === 'review' ? acts(act('Approve', 'pay-referral', r.id, { text: `Pay ${usd(r.bonus)} to ${r.by_name} for inviting ${r.name}?\n${r.verdict.text}.` }, 'primary'),
+      act('Reject', 'reject-referral', r.id, { text: `Reject this referral? ${r.by_name} gets no bonus for ${r.name}.`, danger: true })) : '',
+  ]), 'No referrals yet. Players get their code from Invite friends in the wallet channel.'))],
   matches: () => [flush(table(['Match', 'Players', ['Stake', 'right'], 'Status', ''], d.matches.map((m) => [
     two(`${GAME[m.game]} ${m.id}`, when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), num(m.stake ? usd(m.stake) : 'Free'), m.risk ? two(status(m.status), `Risk ${m.risk}`) : status(m.status),
     m.status === 'waiting' || m.status === 'active' ? acts(act('Cancel match', 'cancel', m.id, { text: 'Stop this match and refund both players?', danger: true })) : '',
@@ -211,6 +221,8 @@ async function openPlayer(id) {
       ['Joined', when(p.joined_at)], ['Last seen', ago(p.last_seen)], ['Flagged matches', String(p.flagged)], ...(p.moved_to ? [['Moved to', copy(p.moved_to)]] : [])])),
     p.linked.length ? section('Linked accounts', el('p', 'soft', 'Logged in from the same browser or IP address. This may be one person, or people sharing a network.'),
       acts(...p.linked.map((l) => button(`${l.name}, same ${l.device ? 'browser' : 'IP'}`, () => openPlayer(l.id))))) : null,
+    p.invitedBy || p.invited.length ? section('Referrals', p.invitedBy && acts(button(`Invited by ${p.invitedBy.name}, ${p.invitedBy.status}`, () => openPlayer(p.invitedBy.id))),
+      !!p.invited.length && acts(...p.invited.map((x) => button(`Invited ${x.name}, ${x.status}`, () => openPlayer(x.id))))) : null,
     section('Staff note', note, acts(button('Save note', async () => { try { await api('do', { action: 'note', id, value: note.value }); toast('Note saved.'); } catch (e) { toast(e.message); } }))),
     section('Matches', table(['Match', 'Result', 'Status'], p.matches.map((m) => [two(GAME[m.game], when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), status(m.status)]), 'No matches yet.', false)),
     section('Balance history', table(['When', 'What', ['Amount', 'right']], p.history.map((h) => [when(h.at), KIND[h.kind] ?? h.kind, el('span', h.dst === id ? 'num good' : 'num', `${h.dst === id ? '+' : '-'}${usd(h.amount)}`)]), 'No activity yet.', false)),
@@ -222,7 +234,7 @@ $('drawer').onclick = (e) => { if (e.target === $('drawer')) $('drawer').close()
 
 /* ---------- frame ---------- */
 
-const TABS = { overview: 'Overview', players: 'Players', matches: 'Matches', pubg: 'PUBG', review: 'Review', deposits: 'Deposits', withdrawals: 'Withdrawals', database: 'Database' };
+const TABS = { overview: 'Overview', players: 'Players', matches: 'Matches', pubg: 'PUBG', review: 'Review', deposits: 'Deposits', withdrawals: 'Withdrawals', referrals: 'Referrals', database: 'Database' };
 let typing;
 function tools() {
   const pick = (key, label, options) => {
@@ -239,7 +251,7 @@ function tools() {
 }
 let drawn;
 function render() {
-  const n = { review: d.held.length + openRecoveries().length, deposits: badDeposits().length, withdrawals: unpaid().length };
+  const n = { review: d.held.length + openRecoveries().length, deposits: badDeposits().length, withdrawals: unpaid().length, referrals: newReferrals().length };
   $('tabs').replaceChildren(...Object.entries(TABS).map(([k, label]) => { const b = button(label, () => go(k)); if (n[k]) b.append(el('b', '', String(n[k]))); if (k === tab) b.setAttribute('aria-current', 'page'); return b; }));
   $('net').textContent = d.network === 'mainnet' ? 'Real LTC' : 'Test mode';
   $('title').textContent = TABS[tab];

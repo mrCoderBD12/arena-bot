@@ -83,6 +83,16 @@ After an update, run `/setup` in Discord once to add new channels and refresh bu
 
 **Channel backup:** `/setup` first saves every channel to `backups/` and sends the administrator the file. If that fails, nothing is changed. `/backup` does only this. The file has names, sections, order, topics, permissions and the newest 200 messages of each text channel, but no pictures, threads or voice chats. Discord sends other people's text only if **Message Content Intent** is on in the Developer Portal. `/restore` takes such a file, makes deleted channels again and puts names, order and permissions back. It deletes nothing and does not post old messages. Run `/setup` afterwards.
 
+## Referrals
+
+Players press **Invite friends** in `#wallet` (or use `/invite`) to get their code. A new player enters it within 7 days of accepting the terms. Everything is saved in the tables `referrals` and `referral_codes`.
+
+1. **The friend plays:** they deposit $0.50 or more and finish 3 matches (`REFERRAL_DEPOSIT_USD`, `REFERRAL_MATCHES`). Matches against the inviter, against others the same person invited, or shorter than a minute do not count.
+2. **The bot checks for a second account:** same browser, same internet address, same withdrawal address, age of the Discord account, staked matches against the inviter, fraud flags, many invites in a day, and earlier rejected invites.
+3. **Staff decide** in `#referrals` or the panel. Only then $0.25 (`REFERRAL_BONUS_USD`) is added to the inviter, from the fees you earned. Nobody can approve their own referral.
+
+No check proves that someone is a different person. A second phone with its own mobile data looks real. The same internet address alone is not proof either, because families and mobile networks share one. The deposit is what makes second accounts not worth it, so think twice before setting it to 0.
+
 ## Player database
 
 **Add money** and **Take money** change a balance. Each needs a reason, which is saved in the admin log. **Remove user** deletes the name, safekey, note and balance. Finished matches and payments stay under "Removed player", because other players' results and the ledger need them. The person can join again as a new player, so use **Freeze** for a ban.

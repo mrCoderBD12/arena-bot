@@ -35,6 +35,14 @@ export const config = {
   autoPartial: parseUsd(env('AUTO_PARTIAL_USD', '50')),
   minWithdraw: parseUsd(env('MIN_WITHDRAW_USD', '2')),
 
+  /** Paid to a player for each friend they bring, after staff approve it. */
+  referralBonus: parseUsd(env('REFERRAL_BONUS_USD', '0.25')),
+  /** What the friend must do first. 0 turns a step off. */
+  referralDeposit: /^0+(\.0+)?$/.test(env('REFERRAL_DEPOSIT_USD', '0.5')) ? 0 : parseUsd(env('REFERRAL_DEPOSIT_USD', '0.5')),
+  referralMatches: Math.floor(num('REFERRAL_MATCHES', 3, 0, 100)),
+  /** Shown with the invite code, so players can share it. */
+  serverInvite: env('SERVER_INVITE', 'https://discord.gg/digiarena'),
+
   /** Stake tiers in dollars. 0 is a free practice match. */
   stakes: env('STAKES_USD', '0,1,2,4,10').split(',').map((s) => (s.trim() === '0' ? 0 : parseUsd(s.trim()))),
   /** Fee in basis points: 5% = 500. Taken from the pot of a won match, never from a draw. */
