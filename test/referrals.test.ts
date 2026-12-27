@@ -3,7 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-Object.assign(process.env, { DB_PATH: join(mkdtempSync(join(tmpdir(), 'arena-')), 't.db'), LTC_NETWORK: 'testnet' });
+Object.assign(process.env, { DB_PATH: join(mkdtempSync(join(tmpdir(), 'arena-')), 't.db'), LTC_NETWORK: 'testnet', REFERRAL_DEPOSIT_USD: '0.5', REFERRAL_MATCHES: '3' });
 const { db } = await import('../src/db.ts');
 const L = await import('../src/ledger.ts'), M = await import('../src/matches.ts'), R = await import('../src/referrals.ts'), A = await import('../src/admin.ts'), V = await import('../src/recovery.ts');
 

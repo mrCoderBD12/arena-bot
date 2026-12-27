@@ -145,5 +145,5 @@ export function decideReferral(id: number, staff: string, approve: boolean): Ref
 export const inviteStats = (user: string) => db.prepare(`SELECT COUNT(*) total, COALESCE(SUM(status = 'waiting'), 0) waiting, COALESCE(SUM(status = 'review'), 0) review, COALESCE(SUM(status = 'paid'), 0) paid,
   COALESCE(SUM(CASE status WHEN 'paid' THEN bonus END), 0) earned FROM referrals WHERE referrer_id = ?`).get(user) as { total: number; waiting: number; review: number; paid: number; earned: number };
 
-/** What an invited player has to do, in words. */
-export const steps = [config.referralDeposit > 0 && `deposit ${formatUsd(config.referralDeposit)} or more`, config.referralMatches > 0 && `finish ${config.referralMatches} matches`].filter(Boolean).join(' and ') || 'join';
+/** What an invited player has to do, in words. Empty if nothing. */
+export const steps = [config.referralDeposit > 0 && `deposit ${formatUsd(config.referralDeposit)} or more`, config.referralMatches > 0 && `finish ${config.referralMatches} matches`].filter(Boolean).join(' and ');

@@ -87,11 +87,11 @@ After an update, run `/setup` in Discord once to add new channels and refresh bu
 
 Players press **Invite friends** in `#wallet` (or use `/invite`) to get their code. A new player enters it within 7 days of accepting the terms. Everything is saved in the tables `referrals` and `referral_codes`.
 
-1. **The friend plays:** they deposit $0.50 or more and finish 3 matches (`REFERRAL_DEPOSIT_USD`, `REFERRAL_MATCHES`). Matches against the inviter, against others the same person invited, or shorter than a minute do not count.
+1. **Staff get a card at once.** To ask for more first, set `REFERRAL_DEPOSIT_USD` (such as 0.5) or `REFERRAL_MATCHES` (such as 3). Matches against the inviter, against others the same person invited, or shorter than a minute do not count.
 2. **The bot checks for a second account:** same browser, same internet address, same withdrawal address, age of the Discord account, staked matches against the inviter, fraud flags, many invites in a day, and earlier rejected invites.
 3. **Staff decide** in `#referrals` or the panel. Only then $0.25 (`REFERRAL_BONUS_USD`) is added to the inviter, from the fees you earned. Nobody can approve their own referral.
 
-No check proves that someone is a different person. A second phone with its own mobile data looks real. The same internet address alone is not proof either, because families and mobile networks share one. The deposit is what makes second accounts not worth it, so think twice before setting it to 0.
+No check proves that someone is a different person. A second phone with its own mobile data looks real. The same internet address alone is not proof either, because families and mobile networks share one. Browser and internet address are only known after someone opened a match page, so a brand-new player usually shows them as unknown. Without a deposit, second accounts cost nothing, so staff should talk to the new player before approving.
 
 ## Player database
 

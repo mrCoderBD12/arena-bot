@@ -18,7 +18,7 @@ import { leaderboard, player, report } from '../report.ts';
 import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel } from '../withdrawals.ts';
 import { issueAdminKey, log } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
-import { canClaim, claimReferral, decideReferral, getReferral, inviteCode, inviteStats, steps, type Referral } from '../referrals.ts';
+import { canClaim, claimReferral, decideReferral, getReferral, inviteCode, inviteStats, processReferrals, steps, type Referral } from '../referrals.ts';
 import { pubgTop } from '../tournaments.ts';
 import { applyRules, backupChannels, readBackup, restoreChannels, type Rule } from './channels.ts';
 import { loadEmojis, skin } from './emoji.ts';
@@ -491,7 +491,8 @@ export async function startBot() {
     }
     if (i.customId === 'claim') {
       const r = claimReferral(i.user.id, i.fields.getTextInputValue('code'));
-      return i.reply(quiet({ content: `✅ Saved. <@${r.referrer_id}> invited you. When you ${steps}, staff check it and they get their bonus.`, allowedMentions: { parse: [] } }));
+      await i.reply(quiet({ content: `✅ Saved. <@${r.referrer_id}> invited you. ${steps ? `When you ${steps}, staff` : 'Staff'} check it, and then they get their bonus.`, allowedMentions: { parse: [] } }));
+      return processReferrals(); // to staff at once, if nothing else is needed
     }
     if (i.customId === 'replacekey') return i.reply(quiet(ui.safekeyReply(replaceSafekey(i.user.id, i.fields.getTextInputValue('key')))));
     if (i.customId === 'recover') {

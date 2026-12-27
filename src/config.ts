@@ -37,9 +37,9 @@ export const config = {
 
   /** Paid to a player for each friend they bring, after staff approve it. */
   referralBonus: parseUsd(env('REFERRAL_BONUS_USD', '0.25')),
-  /** What the friend must do first. 0 turns a step off. */
-  referralDeposit: /^0+(\.0+)?$/.test(env('REFERRAL_DEPOSIT_USD', '0.5')) ? 0 : parseUsd(env('REFERRAL_DEPOSIT_USD', '0.5')),
-  referralMatches: Math.floor(num('REFERRAL_MATCHES', 3, 0, 100)),
+  /** What the friend must do before staff are asked. 0 turns a step off, and both are off by default. */
+  referralDeposit: /^0+(\.0+)?$/.test(env('REFERRAL_DEPOSIT_USD', '0')) ? 0 : parseUsd(env('REFERRAL_DEPOSIT_USD', '0')),
+  referralMatches: Math.floor(num('REFERRAL_MATCHES', 0, 0, 100)),
   /** Shown with the invite code, so players can share it. */
   serverInvite: env('SERVER_INVITE', 'https://discord.gg/digiarena'),
 

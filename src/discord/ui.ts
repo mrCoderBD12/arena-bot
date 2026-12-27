@@ -186,12 +186,12 @@ export function fraudCard(m: Match) {
 
 export const inviteCard = (code: string, s: ReturnType<typeof inviteStats>, claim: boolean) => ({
   embeds: [embed(LIME, '🎁  Invite friends', `Get **${formatUsd(config.referralBonus)}** for every real friend you bring.\n\nYour invite code:\n\`\`\`\n${code}\n\`\`\`\n${[
-    `**1.**  Send your friend the server link and your code: ${config.serverInvite}`,
-    `**2.**  They press **Invite friends** in the wallet channel, then **Enter invite code**, within ${CLAIM_DAYS} days of joining.`,
-    `**3.**  They ${steps}. Matches against you do not count.`,
-    '**4.**  Staff check that it is a real person, then the bonus is added to your balance.',
-  ].join('\n')}\n\n⚠️  Second accounts get no bonus and can be frozen.`).addFields(
-    { name: '⏳  Not finished', value: String(s.waiting), inline: true }, { name: '🔎  With staff', value: String(s.review), inline: true },
+    `Send your friend the server link and your code: ${config.serverInvite}`,
+    `They press **Invite friends** in the wallet channel, then **Enter invite code**, within ${CLAIM_DAYS} days of joining.`,
+    steps && `They ${steps}. Matches against you do not count.`,
+    'Staff check that it is a real person, then the bonus is added to your balance.',
+  ].filter(Boolean).map((t, i) => `**${i + 1}.**  ${t}`).join('\n')}\n\n⚠️  Second accounts get no bonus and can be frozen.`).addFields(
+    ...(s.waiting ? [{ name: '⏳  Not finished', value: String(s.waiting), inline: true }] : []), { name: '🔎  With staff', value: String(s.review), inline: true },
     { name: '✅  Approved', value: `${s.paid}, ${formatUsd(s.earned)} earned`, inline: true })],
   components: [row(btn('w:copyinvite', '📋', 'Text to share', ButtonStyle.Primary), ...(claim ? [btn('w:claim', '🎫', 'Enter invite code')] : []))],
 });
