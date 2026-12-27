@@ -156,7 +156,7 @@ test('referral: code, staff card, approve, reject', async () => {
     assert.equal((await act(u, 'button', 'w:claim')).modal.custom_id, 'claim'); const r = await act(u, 'modal', 'claim', { code: R.inviteCode(by) }); assert.match(r.said, /invited you\. Staff check it/);
     await until('staff card', () => R.referralOf(u)!.staff_message); return R.referralOf(u)!;
   };
-  const card = JSON.stringify((await act(by, 'command', 'invite')).msg); assert.doesNotMatch(card, /deposit|matches|Not finished/i); assert.ok(card.includes(R.inviteCode(by))); assert.match((await act(by, 'button', 'w:copyinvite')).said, new RegExp(R.inviteCode(by)));
+  const card = JSON.stringify((await act(by, 'command', 'invite')).msg); assert.doesNotMatch(card, /matches|Not finished/i); assert.match(card, /5% extra on their first deposit/); assert.ok(card.includes(R.inviteCode(by))); assert.match((await act(by, 'button', 'w:copyinvite')).said, new RegExp(R.inviteCode(by)));
   const r = await join(), posted = () => at('referrals').posts.get(r.staff_message); assert.match(JSON.stringify(posted()), /ref:approve/); assert.equal(can('referrals', 'g', P.ViewChannel), false);
   assert.match((await act(by, 'button', `ref:approve:${r.id}`)).said, /Only staff/); assert.match((await act(by, 'button', `ref:approve:${r.id}`, {}, true)).said, /your own referral/); assert.equal(L.balance(by), 0);
   await act('boss', 'button', `ref:approve:${r.id}`, {}, true); await until('card updated', () => /Approved/.test(posted().content)); assert.equal(posted().components.length, 0); assert.equal(L.balance(by), 250_000); await until('dm', () => dms.some((d) => d.startsWith(by) && d.includes('$0.25')));

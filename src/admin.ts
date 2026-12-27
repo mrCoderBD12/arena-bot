@@ -7,7 +7,7 @@ import { adjust, balance, getUser, history, isLocked, UserError } from './ledger
 import { busy } from './recovery.ts';
 import { flagsOf, newKey, normalise, pretty, type Match } from './matches.ts';
 import { formatUsd, parseUsd } from './money.ts';
-import { checks, progress, verdict, type Referral } from './referrals.ts';
+import { checks, friendOffer, progress, verdict, type Referral } from './referrals.ts';
 import { daily, player, report, type Player } from './report.ts';
 
 /* ---------- access ---------- */
@@ -72,7 +72,7 @@ export function dashboard(days: number, search: string, sort = 'balance', page =
       const found = r.status === 'review' ? checks(r) : [];
       return { ...r, checks: found.map((c) => ({ ...c, text: named(c.text) })), verdict: verdict(found) };
     }),
-    referralRules: { deposit: config.referralDeposit, matches: config.referralMatches },
+    referralRules: { deposit: config.referralDeposit, matches: config.referralMatches, friend: friendOffer },
     recoveries: db.prepare(`SELECT r.*, o.name old_name, n.name new_name FROM recoveries r JOIN users o ON o.id = r.old_id JOIN users n ON n.id = r.new_id
       ORDER BY r.status IN ('pending','disputed') DESC, r.id DESC LIMIT 50`).all(),
     matches: (db.prepare(`SELECT * FROM (SELECT m.*, ${names} FROM matches m) WHERE id LIKE @q ESCAPE '\\' OR n0 LIKE @q ESCAPE '\\' OR n1 LIKE @q ESCAPE '\\' OR p0 = @s OR p1 = @s

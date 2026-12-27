@@ -91,6 +91,8 @@ Players press **Invite friends** in `#wallet` (or use `/invite`) to get their co
 2. **The bot checks for a second account:** same browser, same internet address, same withdrawal address, age of the Discord account, staked matches against the inviter, fraud flags, many invites in a day, and earlier rejected invites.
 3. **Staff decide** in `#referrals` or the panel. Only then $0.25 (`REFERRAL_BONUS_USD`) is added to the inviter, from the fees you earned. Nobody can approve their own referral.
 
+**First deposit bonus:** an approved new player also gets 5% extra on their first deposit (`REFERRED_DEPOSIT_PERCENT`, 0 turns it off). It must be their first deposit ever, made after entering the code. If they deposit before staff decide, it is added at the approval. There is no upper limit unless you set `REFERRED_DEPOSIT_MAX_USD`. The bonus can be withdrawn like other balance, so read the notes on the withdrawal card before you pay someone who deposited and hardly played.
+
 No check proves that someone is a different person. A second phone with its own mobile data looks real. The same internet address alone is not proof either, because families and mobile networks share one. Browser and internet address are only known after someone opened a match page, so a brand-new player usually shows them as unknown. Without a deposit, second accounts cost nothing, so staff should talk to the new player before approving.
 
 ## Player database

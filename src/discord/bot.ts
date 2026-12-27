@@ -18,7 +18,7 @@ import { leaderboard, player, report } from '../report.ts';
 import { closeWithdrawal, getWithdrawal, requestWithdrawal, setWithdrawalChannel } from '../withdrawals.ts';
 import { issueAdminKey, log } from '../admin.ts';
 import { createSafekey, disputeRecovery, hasSafekey, replaceSafekey, startRecovery } from '../recovery.ts';
-import { canClaim, claimReferral, decideReferral, getReferral, inviteCode, inviteStats, processReferrals, steps, type Referral } from '../referrals.ts';
+import { canClaim, claimReferral, decideReferral, friendOffer, getReferral, inviteCode, inviteStats, processReferrals, steps, type Referral } from '../referrals.ts';
 import { pubgTop } from '../tournaments.ts';
 import { applyRules, backupChannels, readBackup, restoreChannels, type Rule } from './channels.ts';
 import { loadEmojis, skin } from './emoji.ts';
@@ -349,7 +349,7 @@ export async function startBot() {
     if (what === 'dispute') { disputeRecovery(me); return say(i, 'Recovery stopped. Your account stays paused until staff decide.'); }
     if (what === 'withdraw') return i.showModal(ui.withdrawModal());
     if (what === 'history') {
-      const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize', referral: 'Referral bonus' };
+      const names: Record<string, string> = { deposit: 'Deposit', stake: 'Stake', payout: 'Win', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize', referral: 'Referral bonus', deposit_bonus: 'First deposit bonus' };
       return i.reply(quiet(ui.note('🧾  History', history(me).map((h) => `<t:${Math.floor(h.at / 1000)}:d> ${names[h.kind] ?? h.kind}: **${h.dst === me ? '+' : '-'}${formatUsd(h.amount)}**`).join('\n') || 'No activity yet.')));
     }
     if (!config.ltcAddress) throw new UserError('Deposits are not set up yet.');
@@ -491,7 +491,7 @@ export async function startBot() {
     }
     if (i.customId === 'claim') {
       const r = claimReferral(i.user.id, i.fields.getTextInputValue('code'));
-      await i.reply(quiet({ content: `✅ Saved. <@${r.referrer_id}> invited you. ${steps ? `When you ${steps}, staff` : 'Staff'} check it, and then they get their bonus.`, allowedMentions: { parse: [] } }));
+      await i.reply(quiet({ content: `✅ Saved. <@${r.referrer_id}> invited you. ${steps ? `When you ${steps}, staff` : 'Staff'} check it, and then they get their bonus.${friendOffer && ` After that you get **${friendOffer.replace('their', 'your')}**. If you deposit before staff decide, it is added when they approve.`}`, allowedMentions: { parse: [] } }));
       return processReferrals(); // to staff at once, if nothing else is needed
     }
     if (i.customId === 'replacekey') return i.reply(quiet(ui.safekeyReply(replaceSafekey(i.user.id, i.fields.getTextInputValue('key')))));
@@ -587,6 +587,7 @@ export async function startBot() {
     const shown = await updateRoom(v.channel, v.message, ui.invoiceCard(v), text, v.status === 'open');
     if (v.status === 'paid' && (!shown || owner !== v.user_id)) await dm(owner, `Your deposit of ${formatUsd(v.credit!)} was added. Balance: ${formatUsd(balance(owner))}.`);
   }));
+  bus.on('referral:deposit', safely(({ user, amount }) => dm(user, `🎁 You got **${formatUsd(amount)}** extra for your first deposit. Balance: ${formatUsd(balance(user))}.`)));
   bus.on('referral', safely(async (r) => {
     if (r.status === 'review') return referralToStaff(r);
     if (r.staff_message) await (await referralDesk()).messages.edit(r.staff_message, ui.referralCard(r)).catch(() => {});

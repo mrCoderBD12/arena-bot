@@ -53,6 +53,21 @@ test('approve pays exactly once, reject pays nothing, nobody approves their own'
   const f = ready(a); db.prepare('UPDATE users SET frozen = 1 WHERE id = ?').run(a); assert.throws(() => R.decideReferral(f.id, 's', true), /frozen/); assert.equal(R.getReferral(f.id)!.status, 'review');
 });
 
+test('the invited player gets 5% of the first deposit, once, and only when approved', async () => {
+  const { bus } = await import('../src/bus.ts'), said: number[] = []; bus.on('referral:deposit', (x) => said.push(x.amount));
+  assert.deepEqual([0.5, 0.1, 10, 12.34].map((x) => R.friendBonus(x * 1e6)), [30_000, 10_000, 500_000, 620_000]);
+  const add = (u: string, usd: number) => { pay(u, usd); bus.emit('invoice', { status: 'paid' } as any); }, got = (u: string) => (db.prepare(`SELECT COALESCE(SUM(amount), 0) s FROM transfers WHERE kind = 'deposit_bonus' AND dst = ?`).get(u) as any).s;
+  const invite = () => { const u = player(), r = R.claimReferral(u, R.inviteCode(player())); db.prepare(`UPDATE referrals SET status = 'review' WHERE id = ?`).run(r.id); return { u, id: r.id }; };
+  const a = invite(); R.decideReferral(a.id, 's', true); assert.equal(got(a.u), 0); L.adjust(a.u, 9e6, 'g' + a.id); R.processReferrals(); assert.equal(got(a.u), 0, 'staff money is no deposit');
+  add(a.u, 10); assert.equal(got(a.u), 500_000); add(a.u, 100); R.processReferrals(); assert.equal(got(a.u), 500_000, 'only the first');
+  const b = invite(); add(b.u, 20); assert.equal(got(b.u), 0, 'waits for staff'); add(b.u, 500); R.decideReferral(b.id, 's', true); assert.equal(got(b.u), 1e6);
+  const c = invite(); add(c.u, 20); R.decideReferral(c.id, 's', false); R.processReferrals(); assert.equal(got(c.u), 0, 'rejected');
+  const d = player(); pay(d, 20); db.prepare('UPDATE transfers SET at = at - 1000 WHERE dst = ?').run(d); const e = R.claimReferral(d, R.inviteCode(player())); db.prepare(`UPDATE referrals SET status = 'review' WHERE id = ?`).run(e.id); R.decideReferral(e.id, 's', true); add(d, 50); assert.equal(got(d), 0, 'deposited before the code');
+  const f = invite(); R.decideReferral(f.id, 's', true); db.prepare('UPDATE users SET frozen = 1 WHERE id = ?').run(f.u); add(f.u, 10); assert.equal(got(f.u), 0); db.prepare('UPDATE users SET frozen = 0 WHERE id = ?').run(f.u); R.processReferrals(); assert.equal(got(f.u), 500_000, 'after unfreezing');
+  const plain = player(); add(plain, 10); assert.equal(got(plain), 0, 'not invited'); assert.deepEqual(said, [500_000, 1e6, 500_000]);
+  const { withdrawalNotes } = await import('../src/fraud.ts'); assert.match(withdrawalNotes(a.u).join(), /\$0\.50 in referral and first deposit bonuses/);
+});
+
 test('the checks find second accounts and do not accuse real friends', () => {
   const a = player(); seen(a, 'pc', 'home');
   const real = ready(a); seen(real.user_id, 'phone', 'far'); assert.equal(R.verdict(R.checks(real)).level, 'good', texts(real));

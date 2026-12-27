@@ -10,7 +10,7 @@ const ago = (ms) => {
 };
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const GAME = { chess: 'Chess', ludo: 'Ludo' };
-const KIND = { deposit: 'Deposit', stake: 'Stake', payout: 'Prize', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize', referral: 'Referral bonus' };
+const KIND = { deposit: 'Deposit', stake: 'Stake', payout: 'Prize', refund: 'Refund', withdraw_hold: 'Withdrawal', withdraw_return: 'Withdrawal returned', recovery: 'Account recovery', adjust_in: 'Added by staff', adjust_out: 'Removed by staff', entry: 'Tournament entry', entry_refund: 'Entry returned', prize: 'Tournament prize', referral: 'Referral bonus', deposit_bonus: 'First deposit bonus' };
 let d, tab = 'overview', timer, page = 0;
 const filter = { q: '', sort: 'balance', days: '1' };
 
@@ -124,7 +124,7 @@ const views = {
         tile('Players', c.players, `${c.seen} seen in this period`), tile('Playing now', plural(c.live, 'match', 'matches'), `${c.queued} waiting for an opponent`)),
       el('div', 'cols', chart(), card(el('h2', '', 'In this period'), list([
         ['Chess matches', String(t.chess)], ['Ludo matches', String(t.ludo)], ['Cancelled or refunded', String(t.refunded)], ['Flagged', String(t.flagged)],
-        ['Staked', usd(t.staked)], ['Deposits', usd(t.deposits)], ['Withdrawals paid', usd(t.withdrawals)], ['PUBG entry fees', usd(t.entries)], ['PUBG prizes', usd(t.prizes)], ['Referral bonuses', usd(t.referrals)], ['Added by staff', usd(t.adjusted)]]))),
+        ['Staked', usd(t.staked)], ['Deposits', usd(t.deposits)], ['Withdrawals paid', usd(t.withdrawals)], ['PUBG entry fees', usd(t.entries)], ['PUBG prizes', usd(t.prizes)], ['Referral bonuses', usd(t.referrals)], ['First deposit bonuses', usd(t.depositBonus)], ['Added by staff', usd(t.adjusted)]]))),
       flush(el('h2', '', 'Admin log'), table(['When', 'Admin', 'Action'], d.log.slice(0, 12).map((l) => [when(l.at), l.name ?? l.user_id, l.action]), 'Nothing yet.')),
       t.problems.length ? null : el('p', 'good', 'Ledger check passed: every cent is accounted for.'),
     ];
@@ -172,8 +172,8 @@ const views = {
     r.status === 'review' ? el('span', '', tag(r.verdict.text, r.verdict.level), ...r.checks.map((c) => el('small', `check ${c.level === 'good' ? 'soft' : c.level}`, c.text)))
       : r.status === 'waiting' ? el('span', 'soft', `Deposited ${usd(r.progress.deposited)} of ${usd(d.referralRules.deposit)}, played ${r.progress.matches} of ${d.referralRules.matches}`) : '',
     num(usd(r.bonus)), status(r.status),
-    r.status === 'review' ? acts(act('Approve', 'pay-referral', r.id, { text: `Pay ${usd(r.bonus)} to ${r.by_name} for inviting ${r.name}?\n${r.verdict.text}.` }, 'primary'),
-      act('Reject', 'reject-referral', r.id, { text: `Reject this referral? ${r.by_name} gets no bonus for ${r.name}.`, danger: true })) : '',
+    r.status === 'review' ? acts(act('Approve', 'pay-referral', r.id, { text: `Pay ${usd(r.bonus)} to ${r.by_name} for inviting ${r.name}?${d.referralRules.friend ? ` ${r.name} gets ${d.referralRules.friend}.` : ''}\n${r.verdict.text}.` }, 'primary'),
+      act('Reject', 'reject-referral', r.id, { text: `Reject this referral? ${r.by_name} gets no bonus for ${r.name}${d.referralRules.friend ? `, and ${r.name} gets no first deposit bonus` : ''}.`, danger: true })) : '',
   ]), 'No referrals yet. Players get their code from Invite friends in the wallet channel.'))],
   matches: () => [flush(table(['Match', 'Players', ['Stake', 'right'], 'Status', ''], d.matches.map((m) => [
     two(`${GAME[m.game]} ${m.id}`, when(m.created_at)), two(`${m.n0} vs ${m.n1}`, result(m)), num(m.stake ? usd(m.stake) : 'Free'), m.risk ? two(status(m.status), `Risk ${m.risk}`) : status(m.status),

@@ -4,7 +4,7 @@ import { db } from './db.ts';
 import { accountAge } from './fraud.ts';
 import { balance, currentOwner, getUser, isLocked, transfer, UserError } from './ledger.ts';
 import { newKey, normalise } from './matches.ts';
-import { formatUsd } from './money.ts';
+import { CENT, formatUsd } from './money.ts';
 
 /** waiting: the invited player has not done enough yet. review: staff decide. */
 export interface Referral {
@@ -107,8 +107,45 @@ export function checks(r: Referral): Check[] {
 export const verdict = (c: Check[]): Check => (c.some((x) => x.level === 'bad') ? { level: 'bad', text: 'Probably a second account' }
   : c.some((x) => x.level === 'warn') ? { level: 'warn', text: 'Look closer' } : { level: 'good', text: 'Looks like a real player' });
 
+/** The house pays from the fees it earned, and the owner covers the rest. */
+function fromHouse(to: string, amount: number, kind: string, id: number, ref: string) {
+  const short = amount - balance('house');
+  if (short > 0) transfer('external', 'house', short, 'sponsor', ref);
+  transfer('house', to, amount, kind, String(id));
+}
+export const friendBonus = (deposit: number) => {
+  const extra = Math.round((deposit * config.friendBps) / 10_000 / CENT) * CENT;
+  return config.friendMax ? Math.min(extra, config.friendMax) : extra;
+};
+/**
+ * Pays an approved player the extra on their first deposit, once. It must be their first deposit ever, made after
+ * they entered the code. If they deposit before staff decide, it is paid at the approval.
+ */
+export function payFriendBonus(id: number): number {
+  const paid = db.transaction(() => {
+    const r = getReferral(id);
+    if (r?.status !== 'paid' || db.prepare(`SELECT 1 FROM transfers WHERE kind = 'deposit_bonus' AND ref = ?`).get(String(id))) return null;
+    const to = currentOwner(r.user_id);
+    if (getUser(to)!.frozen || isLocked(to)) return null; // tried again later
+    const first = db.prepare(`SELECT amount, at FROM transfers WHERE kind = 'deposit' AND dst IN (?, ?) ORDER BY id LIMIT 1`).get(r.user_id, to) as { amount: number; at: number } | undefined;
+    if (!first || first.at < r.at) return null;
+    const amount = friendBonus(first.amount);
+    if (amount < CENT) return null;
+    fromHouse(to, amount, 'deposit_bonus', id, `b${id}`);
+    return { user: to, amount };
+  })();
+  if (paid) bus.emit('referral:deposit', paid);
+  return paid?.amount ?? 0;
+}
+function payFriendBonuses() {
+  for (const { id } of db.prepare(`SELECT r.id FROM referrals r WHERE r.status = 'paid' AND r.user_id NOT LIKE 'removed-%' AND NOT EXISTS (SELECT 1 FROM transfers WHERE kind = 'deposit_bonus' AND ref = CAST(r.id AS TEXT))`).all() as { id: number }[])
+    try { payFriendBonus(id); } catch (e) { console.error(`deposit bonus ${id}`, e); }
+}
+bus.on('invoice', (v) => { if (v.status === 'paid') payFriendBonuses(); }); // at once, so the player sees the full balance
+
 /** Sends everyone who did enough to staff. */
 export function processReferrals() {
+  payFriendBonuses();
   for (const r of db.prepare(`SELECT * FROM referrals WHERE status = 'waiting'`).all() as Referral[]) {
     try {
       if (!progress(r).done) continue;
@@ -118,7 +155,7 @@ export function processReferrals() {
   }
 }
 
-/** Staff decide. The bonus is paid from the fees the house earned, and the owner covers the rest. */
+/** Staff decide. Approving also unlocks the first deposit bonus of the invited player. */
 export function decideReferral(id: number, staff: string, approve: boolean): Referral {
   const done = db.transaction(() => {
     const r = getReferral(id);
@@ -130,14 +167,13 @@ export function decideReferral(id: number, staff: string, approve: boolean): Ref
       if (staff === to || staff === r.user_id) throw new UserError('This is your own referral. Another staff member has to decide.');
       if (getUser(to)!.frozen) throw new UserError('The inviter is frozen. Unfreeze them first, or reject.');
       if (isLocked(to)) throw new UserError('The account of the inviter is being recovered. Decide that first.');
-      const short = r.bonus - balance('house');
-      if (short > 0) transfer('external', 'house', short, 'sponsor', `r${id}`);
-      transfer('house', to, r.bonus, 'referral', String(id));
+      fromHouse(to, r.bonus, 'referral', id, `r${id}`);
     }
     db.prepare('UPDATE referrals SET status = ?, by_staff = ?, closed_at = ? WHERE id = ?').run(approve ? 'paid' : 'rejected', staff, Date.now(), id);
     return getReferral(id)!;
   })();
   bus.emit('referral', done);
+  if (approve) try { payFriendBonus(id); } catch (e) { console.error(`deposit bonus ${id}`, e); } // the approval itself is done, and this is tried again
   return done;
 }
 
@@ -145,5 +181,7 @@ export function decideReferral(id: number, staff: string, approve: boolean): Ref
 export const inviteStats = (user: string) => db.prepare(`SELECT COUNT(*) total, COALESCE(SUM(status = 'waiting'), 0) waiting, COALESCE(SUM(status = 'review'), 0) review, COALESCE(SUM(status = 'paid'), 0) paid,
   COALESCE(SUM(CASE status WHEN 'paid' THEN bonus END), 0) earned FROM referrals WHERE referrer_id = ?`).get(user) as { total: number; waiting: number; review: number; paid: number; earned: number };
 
+/** What the invited player gets, in words. Empty if it is off. */
+export const friendOffer = config.friendBps ? `${config.friendBps / 100}% extra on their first deposit${config.friendMax ? `, up to ${formatUsd(config.friendMax)}` : ''}` : '';
 /** What an invited player has to do, in words. Empty if nothing. */
 export const steps = [config.referralDeposit > 0 && `deposit ${formatUsd(config.referralDeposit)} or more`, config.referralMatches > 0 && `finish ${config.referralMatches} matches`].filter(Boolean).join(' and ');

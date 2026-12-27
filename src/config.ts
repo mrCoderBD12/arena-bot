@@ -37,6 +37,10 @@ export const config = {
 
   /** Paid to a player for each friend they bring, after staff approve it. */
   referralBonus: parseUsd(env('REFERRAL_BONUS_USD', '0.25')),
+  /** The friend gets this much extra on their first deposit, in basis points: 5% = 500. */
+  friendBps: Math.round(num('REFERRED_DEPOSIT_PERCENT', 5, 0, 100) * 100),
+  /** Most dollars that bonus can be. 0 is no limit. */
+  friendMax: /^0+(\.0+)?$/.test(env('REFERRED_DEPOSIT_MAX_USD', '0')) ? 0 : parseUsd(env('REFERRED_DEPOSIT_MAX_USD', '0')),
   /** What the friend must do before staff are asked. 0 turns a step off, and both are off by default. */
   referralDeposit: /^0+(\.0+)?$/.test(env('REFERRAL_DEPOSIT_USD', '0')) ? 0 : parseUsd(env('REFERRAL_DEPOSIT_USD', '0')),
   referralMatches: Math.floor(num('REFERRAL_MATCHES', 0, 0, 100)),

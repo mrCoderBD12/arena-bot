@@ -20,6 +20,8 @@ export interface Events {
   'withdrawal:closed': [{ id: number }];
   /** Ready for staff, paid or rejected. */
   'referral': [Referral];
+  /** An invited player got the extra on their first deposit. */
+  'referral:deposit': [{ user: string; amount: number }];
   'recovery': [{ id: number; oldId: string; newId: string; status: 'pending' | 'disputed' | 'done' | 'denied' }];
 }
 export const bus = new EventEmitter<Events>();

@@ -35,7 +35,7 @@ export function report(from: number, to: number) {
     chess: count(`game = 'chess' AND status != 'refunded'`), ludo: count(`game = 'ludo' AND status != 'refunded'`),
     refunded: count(`status = 'refunded'`), flagged: count('risk > 0'),
     held: (db.prepare(`SELECT COUNT(*) s FROM matches WHERE status = 'held'`).get() as { s: number }).s,
-    deposits: kind('deposit'), withdrawals: kind('withdraw'), staked: kind('stake'), fees: kind('fee'), entries: kind('entry_fee'), prizes: kind('prize'), referrals: kind('referral'),
+    deposits: kind('deposit'), withdrawals: kind('withdraw'), staked: kind('stake'), fees: kind('fee'), entries: kind('entry_fee'), prizes: kind('prize'), referrals: kind('referral'), depositBonus: kind('deposit_bonus'),
     tournaments: sum(`SELECT COUNT(*) s FROM tournaments WHERE status = 'done' AND ended_at >= ? AND ended_at < ?`), adjusted: kind('adjust_in') - kind('adjust_out'),
     owed: (db.prepare(`SELECT COALESCE(SUM(a.balance), 0) s FROM accounts a JOIN users u ON u.id = a.id`).get() as { s: number }).s + balance('escrow'),
     house: balance('house'), top, problems: audit(),
